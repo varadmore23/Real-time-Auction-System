@@ -94,7 +94,7 @@ const EmptyState = ({ type = 'auctions', onAction, actionText, description }) =>
             icon={config.actionIcon}
             onClick={onAction}
             style={{
-              background: 'linear-gradient(135deg, #0077b6 0%, #00b4d8 100%)',
+              background: 'linear-gradient(135deg, #6c757d 0%, #6c757d 100%)',
               border: 'none',
               boxShadow: '0 4px 12px rgba(0, 119, 182, 0.3)',
               height: '44px',

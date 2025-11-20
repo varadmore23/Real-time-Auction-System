@@ -32,4 +32,6 @@ public interface AuctionRepository extends JpaRepository<Auction, UUID> {
     long countBySellerId(@Param("sellerId") UUID sellerId);
     
     List<Auction> findByWinnerId(UUID winnerId);
+    
+    List<Auction> findByImageValidationStatus(String imageValidationStatus);
 }

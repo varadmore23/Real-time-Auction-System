@@ -213,6 +213,24 @@ export const auctionAPI = {
       imageUrl
     });
     return response.data;
+  },
+
+  // Report an auction
+  reportAuction: async (auctionId, reportedByUserId, reason, evidence = null) => {
+    const formData = new FormData();
+    formData.append('reportedByUserId', reportedByUserId);
+    formData.append('reason', reason);
+    if (evidence) {
+      formData.append('evidence', evidence);
+    }
+    
+    // Use axios directly without load balancer to go through nginx proxy
+    const response = await axios.post(`/api/auctions/${auctionId}/report`, formData, {
+      headers: {
+        'Content-Type': 'multipart/form-data'
+      }
+    });
+    return response.data;
   }
 };
 
@@ -256,6 +274,177 @@ export const adminAPI = {
   // Get election status
   getElectionStatus: async () => {
     const response = await api.get('/api/admin/election/status');
+    return response.data;
+  },
+
+  // Get users with optional status filter
+  getUsers: async (status = null) => {
+    const url = status ? `/api/admin/users?status=${status}` : '/api/admin/users';
+    const response = await api.get(url);
+    return response.data;
+  },
+
+  // Suspend user
+  suspendUser: async (userId, hours, reason) => {
+    const response = await api.post(`/api/admin/users/${userId}/suspend`, {
+      hours,
+      reason
+    });
+    return response.data;
+  },
+
+  // Ban user
+  banUser: async (userId, reason) => {
+    const response = await api.post(`/api/admin/users/${userId}/ban`, {
+      reason
+    });
+    return response.data;
+  },
+
+  // Unban user
+  unbanUser: async (userId) => {
+    const response = await api.post(`/api/admin/users/${userId}/unban`);
+    return response.data;
+  },
+
+  // Get failed bids
+  getFailedBids: async (auctionId = null, bidderId = null) => {
+    let url = '/api/admin/failed-bids?';
+    if (auctionId) url += `auctionId=${auctionId}`;
+    if (bidderId) url += `bidderId=${bidderId}`;
+    const response = await api.get(url);
+    return response.data;
+  },
+
+  // Get bid alerts
+  getBidAlerts: async (severity = null, acknowledged = false) => {
+    let url = `/api/admin/bid-alerts?acknowledged=${acknowledged}`;
+    if (severity) url += `&severity=${severity}`;
+    const response = await api.get(url);
+    return response.data;
+  },
+
+  // Acknowledge bid alert
+  acknowledgeAlert: async (alertId, acknowledgedBy = null) => {
+    const response = await api.post(`/api/admin/bid-alerts/${alertId}/acknowledge`, {
+      acknowledgedBy
+    });
+    return response.data;
+  },
+
+  // Confirm auction end
+  confirmAuctionEnd: async (auctionId) => {
+    const response = await api.post(`/api/admin/auctions/${auctionId}/confirm-end`);
+    return response.data;
+  },
+
+  // Get all verifications
+  getVerifications: async () => {
+    const response = await api.get('/api/admin/verifications');
+    return response.data;
+  },
+
+  // Verify or reject user documents
+  verifyUser: async (userId, adminId, status, notes) => {
+    const response = await api.post(`/api/admin/verify/${userId}`, {
+      adminId,
+      status,
+      notes
+    });
+    return response.data;
+  },
+
+  // Get all auction reports
+  getReports: async (status = null) => {
+    const url = status ? `/api/admin/reports?status=${status}` : '/api/admin/reports';
+    const response = await api.get(url);
+    return response.data;
+  },
+
+  // Review report (approve/reject)
+  reviewReport: async (reportId, adminId, status, adminNotes) => {
+    const response = await api.post(`/api/admin/reports/${reportId}/review`, {
+      adminId,
+      status,
+      adminNotes
+    });
+    return response.data;
+  },
+
+  // Force delete flagged auction
+  forceDeleteAuction: async (auctionId) => {
+    const response = await api.delete(`/api/admin/auctions/${auctionId}/force-delete`);
+    return response.data;
+  },
+
+  // Get all image verifications
+  getImageVerifications: async () => {
+    const response = await api.get('/api/admin/image-verifications');
+    return response.data;
+  },
+
+  // Approve image verification
+  approveImageVerification: async (auctionId, adminId, notes) => {
+    const response = await api.post(`/api/admin/image-verifications/${auctionId}/approve`, {
+      adminId,
+      notes
+    });
+    return response.data;
+  },
+
+  // Reject image verification
+  rejectImageVerification: async (auctionId, adminId, notes) => {
+    const response = await api.post(`/api/admin/image-verifications/${auctionId}/reject`, {
+      adminId,
+      notes
+    });
+    return response.data;
+  }
+};
+
+export const verificationAPI = {
+  // Upload verification documents
+  uploadDocuments: async (userId, idFront, idBack, selfie) => {
+    const formData = new FormData();
+    formData.append('userId', userId);
+    formData.append('idFront', idFront);
+    if (idBack) {
+      formData.append('idBack', idBack);
+    }
+    formData.append('selfie', selfie);
+    
+    // Use axios directly without load balancer to go through nginx proxy
+    const response = await axios.post('/api/verify/upload-documents', formData, {
+      headers: {
+        'Content-Type': 'multipart/form-data'
+      }
+    });
+    return response.data;
+  },
+
+  // Get verification status
+  getVerificationStatus: async (userId) => {
+    const response = await api.get(`/api/verify/status/${userId}`);
+    return response.data;
+  }
+};
+
+export const userAPI = {
+  // Get user messages
+  getMessages: async (userId) => {
+    const response = await api.get(`/api/users/${userId}/messages`);
+    return response.data;
+  },
+
+  // Mark message as read
+  markMessageAsRead: async (userId, messageId) => {
+    const response = await api.put(`/api/users/${userId}/messages/${messageId}/read`);
+    return response.data;
+  },
+
+  // Get unread message count
+  getUnreadCount: async (userId) => {
+    const response = await api.get(`/api/users/${userId}/messages/unread-count`);
     return response.data;
   }
 };

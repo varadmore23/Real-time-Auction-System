@@ -250,6 +250,23 @@ public class AuctionWebSocketHandler {
     }
     
     /**
+     * Send message to specific user
+     */
+    public void sendToUser(String userId, Map<String, Object> message) {
+        try {
+            // Send to user's personal queue
+            messagingTemplate.convertAndSend("/user/" + userId + "/queue/notifications", message);
+            
+            // Also send to general notifications topic for this user
+            messagingTemplate.convertAndSend("/topic/user/" + userId + "/notifications", message);
+            
+            logger.debug("Sent notification to user: {}", userId);
+        } catch (Exception e) {
+            logger.error("Failed to send message to user: {}", userId, e);
+        }
+    }
+    
+    /**
      * Get current statistics
      */
     public Map<String, Object> getStatistics() {

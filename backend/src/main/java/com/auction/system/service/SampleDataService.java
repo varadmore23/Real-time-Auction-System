@@ -29,14 +29,9 @@ public class SampleDataService implements CommandLineRunner {
     
     @Override
     public void run(String... args) throws Exception {
-        // Only initialize sample data if no users exist
-        if (userService.getAllUsers().isEmpty()) {
-            logger.info("Initializing sample data...");
-            initializeSampleData();
-            logger.info("Sample data initialization completed");
-        } else {
-            logger.info("Sample data already exists, skipping initialization");
-        }
+        // Sample data creation is DISABLED
+        // Users should register via Firebase authentication
+        logger.info("Sample data creation is disabled - users will register via Firebase");
     }
     
     private void initializeSampleData() {

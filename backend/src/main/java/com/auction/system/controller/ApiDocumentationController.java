@@ -59,9 +59,9 @@ public class ApiDocumentationController {
     @GetMapping("/system-info")
     public Map<String, Object> getSystemInfo() {
         return Map.of(
-            "systemName", "Distributed Auction System",
+            "systemName", "Real-Time Auction System",
             "version", "1.0.0",
-            "description", "A distributed auction system with RMI coordination, Two-Phase Commit, and Bully Election algorithms",
+            "description", "A real-time auction system with WebSocket updates, Redis Pub/Sub, and distributed coordination",
             "features", new String[]{
                 "Distributed Architecture",
                 "RMI Communication",

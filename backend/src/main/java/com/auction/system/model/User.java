@@ -18,7 +18,10 @@ public class User {
     @Column(name = "email", nullable = false, unique = true)
     private String email;
     
-    @Column(name = "password_hash", nullable = false)
+    @Column(name = "firebase_uid", unique = true)
+    private String firebaseUid;
+    
+    @Column(name = "password_hash")
     private String passwordHash;
     
     // @Enumerated(EnumType.STRING)
@@ -27,6 +30,43 @@ public class User {
     
     @Column(name = "profile_image_url")
     private String profileImageUrl;
+    
+    @Column(name = "status", nullable = false)
+    private String status = "ACTIVE"; // ACTIVE, INACTIVE, BANNED
+    
+    @Column(name = "suspended_until")
+    private LocalDateTime suspendedUntil;
+    
+    @Column(name = "suspension_reason", columnDefinition = "TEXT")
+    private String suspensionReason;
+    
+    @Column(name = "banned_at")
+    private LocalDateTime bannedAt;
+    
+    // Seller verification fields
+    @Column(name = "is_verified_seller", nullable = false)
+    private Boolean isVerifiedSeller = false;
+    
+    @Column(name = "verification_status", length = 20)
+    private String verificationStatus = "pending"; // pending, verified, rejected
+    
+    @Column(name = "id_front_url", columnDefinition = "TEXT")
+    private String idFrontUrl;
+    
+    @Column(name = "id_back_url", columnDefinition = "TEXT")
+    private String idBackUrl;
+    
+    @Column(name = "selfie_with_id_url", columnDefinition = "TEXT")
+    private String selfieWithIdUrl;
+    
+    @Column(name = "verification_notes", columnDefinition = "TEXT")
+    private String verificationNotes;
+    
+    @Column(name = "verified_at")
+    private LocalDateTime verifiedAt;
+    
+    @Column(name = "verified_by_admin_id")
+    private UUID verifiedByAdminId;
     
     @Column(name = "created_at", nullable = false, updatable = false)
     private LocalDateTime createdAt;
@@ -73,6 +113,9 @@ public class User {
     public String getPasswordHash() { return passwordHash; }
     public void setPasswordHash(String passwordHash) { this.passwordHash = passwordHash; }
     
+    public String getFirebaseUid() { return firebaseUid; }
+    public void setFirebaseUid(String firebaseUid) { this.firebaseUid = firebaseUid; }
+    
     // public UserRole getRole() { return role; }
     // public void setRole(UserRole role) { this.role = role; }
     
@@ -84,6 +127,60 @@ public class User {
     
     public LocalDateTime getUpdatedAt() { return updatedAt; }
     public void setUpdatedAt(LocalDateTime updatedAt) { this.updatedAt = updatedAt; }
+    
+    public String getStatus() { return status; }
+    public void setStatus(String status) { this.status = status; }
+    
+    public LocalDateTime getSuspendedUntil() { return suspendedUntil; }
+    public void setSuspendedUntil(LocalDateTime suspendedUntil) { this.suspendedUntil = suspendedUntil; }
+    
+    public String getSuspensionReason() { return suspensionReason; }
+    public void setSuspensionReason(String suspensionReason) { this.suspensionReason = suspensionReason; }
+    
+    public LocalDateTime getBannedAt() { return bannedAt; }
+    public void setBannedAt(LocalDateTime bannedAt) { this.bannedAt = bannedAt; }
+    
+    // Verification getters and setters
+    public Boolean getIsVerifiedSeller() { return isVerifiedSeller != null ? isVerifiedSeller : false; }
+    public void setIsVerifiedSeller(Boolean isVerifiedSeller) { this.isVerifiedSeller = isVerifiedSeller; }
+    
+    public String getVerificationStatus() { return verificationStatus; }
+    public void setVerificationStatus(String verificationStatus) { this.verificationStatus = verificationStatus; }
+    
+    public String getIdFrontUrl() { return idFrontUrl; }
+    public void setIdFrontUrl(String idFrontUrl) { this.idFrontUrl = idFrontUrl; }
+    
+    public String getIdBackUrl() { return idBackUrl; }
+    public void setIdBackUrl(String idBackUrl) { this.idBackUrl = idBackUrl; }
+    
+    public String getSelfieWithIdUrl() { return selfieWithIdUrl; }
+    public void setSelfieWithIdUrl(String selfieWithIdUrl) { this.selfieWithIdUrl = selfieWithIdUrl; }
+    
+    public String getVerificationNotes() { return verificationNotes; }
+    public void setVerificationNotes(String verificationNotes) { this.verificationNotes = verificationNotes; }
+    
+    public LocalDateTime getVerifiedAt() { return verifiedAt; }
+    public void setVerifiedAt(LocalDateTime verifiedAt) { this.verifiedAt = verifiedAt; }
+    
+    public UUID getVerifiedByAdminId() { return verifiedByAdminId; }
+    public void setVerifiedByAdminId(UUID verifiedByAdminId) { this.verifiedByAdminId = verifiedByAdminId; }
+    
+    /**
+     * Check if user is currently suspended
+     */
+    public boolean isSuspended() {
+        return suspendedUntil != null && LocalDateTime.now().isBefore(suspendedUntil);
+    }
+    
+    /**
+     * Check if user can perform actions (not banned or suspended)
+     */
+    public boolean canPerformActions() {
+        if ("BANNED".equals(status)) {
+            return false;
+        }
+        return !isSuspended();
+    }
     
     @Override
     public String toString() {

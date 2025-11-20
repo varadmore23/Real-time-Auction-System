@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Card, Form, Input, Button, Avatar, Typography, Space, message, Divider, Row, Col, Statistic, Upload } from 'antd';
+import { Card, Form, Input, Button, Avatar, Typography, Space, message, Divider, Row, Col, Statistic, Upload, Image, Alert, Modal } from 'antd';
 import { 
   UserOutlined, 
   MailOutlined, 
@@ -9,10 +9,14 @@ import {
   ShoppingOutlined,
   DollarOutlined,
   TrophyOutlined,
-  CameraOutlined
+  CameraOutlined,
+  IdcardOutlined,
+  UploadOutlined,
+  EyeOutlined
 } from '@ant-design/icons';
-import { auctionAPI } from '../services/api';
+import { auctionAPI, verificationAPI } from '../services/api';
 import { useNavigate } from 'react-router-dom';
+import VerifiedBadge from '../components/VerifiedBadge';
 
 const { Title, Text } = Typography;
 
@@ -21,6 +25,15 @@ function Profile() {
   const [editing, setEditing] = useState(false);
   const [loading, setLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [uploadingDocs, setUploadingDocs] = useState(false);
+  const [idFrontPreview, setIdFrontPreview] = useState(null);
+  const [idBackPreview, setIdBackPreview] = useState(null);
+  const [selfiePreview, setSelfiePreview] = useState(null);
+  const [idFrontFile, setIdFrontFile] = useState(null);
+  const [idBackFile, setIdBackFile] = useState(null);
+  const [selfieFile, setSelfieFile] = useState(null);
+  const [previewModalVisible, setPreviewModalVisible] = useState(false);
+  const [previewImage, setPreviewImage] = useState(null);
   const [stats, setStats] = useState({ auctions: 0, bids: 0, wonAuctions: 0 });
   const [form] = Form.useForm();
   const navigate = useNavigate();
@@ -28,17 +41,57 @@ function Profile() {
   useEffect(() => {
     loadUserData();
     loadUserStats();
-  }, []);
+  }, []); // Empty dependency array - only run on mount
 
-  const loadUserData = () => {
+  const loadUserData = async () => {
     const savedUser = localStorage.getItem('user');
     if (savedUser) {
       const userData = JSON.parse(savedUser);
-      setUser(userData);
-      form.setFieldsValue({
-        username: userData.username,
-        email: userData.email
-      });
+      
+      // Fetch fresh user data from backend
+      try {
+        const response = await fetch(`/api/users/${userData.id}`);
+        if (response.ok) {
+          const freshUserData = await response.json();
+          // Ensure verification fields exist with defaults
+          const userWithDefaults = {
+            ...freshUserData,
+            isVerifiedSeller: freshUserData.isVerifiedSeller || false,
+            verificationStatus: freshUserData.verificationStatus || null,
+            idFrontUrl: freshUserData.idFrontUrl || null,
+            idBackUrl: freshUserData.idBackUrl || null,
+            selfieWithIdUrl: freshUserData.selfieWithIdUrl || null,
+            verificationNotes: freshUserData.verificationNotes || null,
+            verifiedAt: freshUserData.verifiedAt || null,
+            verifiedByAdminId: freshUserData.verifiedByAdminId || null
+          };
+          setUser(userWithDefaults);
+          localStorage.setItem('user', JSON.stringify(userWithDefaults));
+          // Set preview images if they exist
+          if (userWithDefaults.idFrontUrl) setIdFrontPreview(userWithDefaults.idFrontUrl);
+          if (userWithDefaults.idBackUrl) setIdBackPreview(userWithDefaults.idBackUrl);
+          if (userWithDefaults.selfieWithIdUrl) setSelfiePreview(userWithDefaults.selfieWithIdUrl);
+          form.setFieldsValue({
+            username: userWithDefaults.username,
+            email: userWithDefaults.email
+          });
+        } else {
+          // Fallback to localStorage data if API fails
+          setUser(userData);
+          form.setFieldsValue({
+            username: userData.username,
+            email: userData.email
+          });
+        }
+      } catch (error) {
+        console.error('Failed to fetch user data:', error);
+        // Fallback to localStorage data
+        setUser(userData);
+        form.setFieldsValue({
+          username: userData.username,
+          email: userData.email
+        });
+      }
     } else {
       navigate('/login');
     }
@@ -146,6 +199,74 @@ function Profile() {
     }
   };
 
+  const handleDocumentUpload = async () => {
+    if (!idFrontFile || !selfieFile) {
+      message.error('ID Front and Selfie files are required');
+      return;
+    }
+
+    setUploadingDocs(true);
+    try {
+      await verificationAPI.uploadDocuments(user.id, idFrontFile, idBackFile, selfieFile);
+      message.success('Documents uploaded successfully! Verification pending.');
+      // Reload user data
+      await loadUserData();
+      // Clear file states
+      setIdFrontFile(null);
+      setIdBackFile(null);
+      setSelfieFile(null);
+    } catch (error) {
+      console.error('Failed to upload documents:', error);
+      message.error(error.response?.data?.message || 'Failed to upload documents');
+    } finally {
+      setUploadingDocs(false);
+    }
+  };
+
+  const beforeUpload = (file, type) => {
+    const isValidType = ['image/jpeg', 'image/jpeg', 'image/png', 'application/pdf'].includes(file.type);
+    if (!isValidType) {
+      message.error('You can only upload JPG, PNG, or PDF files!');
+      return false;
+    }
+    const isLt5M = file.size / 1024 / 1024 < 5;
+    if (!isLt5M) {
+      message.error('File must be smaller than 5MB!');
+      return false;
+    }
+    
+    // Set file and preview
+    if (type === 'idFront') {
+      setIdFrontFile(file);
+      if (file.type.startsWith('image/')) {
+        const reader = new FileReader();
+        reader.onload = (e) => setIdFrontPreview(e.target.result);
+        reader.readAsDataURL(file);
+      }
+    } else if (type === 'idBack') {
+      setIdBackFile(file);
+      if (file.type.startsWith('image/')) {
+        const reader = new FileReader();
+        reader.onload = (e) => setIdBackPreview(e.target.result);
+        reader.readAsDataURL(file);
+      }
+    } else if (type === 'selfie') {
+      setSelfieFile(file);
+      if (file.type.startsWith('image/')) {
+        const reader = new FileReader();
+        reader.onload = (e) => setSelfiePreview(e.target.result);
+        reader.readAsDataURL(file);
+      }
+    }
+    
+    return false; // Prevent auto upload
+  };
+
+  const showPreview = (imageUrl) => {
+    setPreviewImage(imageUrl);
+    setPreviewModalVisible(true);
+  };
+
   if (!user) {
     return (
       <div style={{ textAlign: 'center', padding: '50px' }}>
@@ -169,7 +290,7 @@ function Profile() {
                     src={user.profileImageUrl}
                     icon={!user.profileImageUrl && <UserOutlined />}
                     style={{ 
-                      background: user.profileImageUrl ? 'transparent' : 'linear-gradient(135deg, #0077b6 0%, #00b4d8 100%)',
+                      background: user.profileImageUrl ? 'transparent' : 'linear-gradient(135deg, #6c757d 0%, #000000 100%)',
                     }}
                   />
                 </div>
@@ -329,14 +450,14 @@ function Profile() {
               <div>
                 <Text type="secondary">User ID</Text>
                 <br />
-                <Text code>{user.id}</Text>
+                <Text code>{user?.id || 'N/A'}</Text>
               </div>
               <div>
                 <Text type="secondary">Account Created</Text>
                 <br />
-                <Text>{new Date(user.createdAt).toLocaleString()}</Text>
+                <Text>{user?.createdAt ? new Date(user.createdAt).toLocaleString() : 'N/A'}</Text>
               </div>
-              {user.updatedAt && (
+              {user?.updatedAt && (
                 <div>
                   <Text type="secondary">Last Updated</Text>
                   <br />
@@ -345,8 +466,272 @@ function Profile() {
               )}
             </Space>
           </Card>
+
+          {/* Seller Identity Verification Section - Always Visible */}
+          <Card 
+            style={{ marginTop: '16px' }} 
+            title={
+              <Space>
+                <IdcardOutlined />
+                <span>Seller Identity Verification</span>
+                <VerifiedBadge 
+                  isVerified={user?.isVerifiedSeller || false} 
+                  verificationStatus={user?.verificationStatus || null}
+                />
+              </Space>
+            }
+          >
+            {(user?.verificationStatus === 'pending') && (
+              <Alert
+                message="Verification Pending"
+                description="Your documents are under review. You will be notified once the verification is complete."
+                type="warning"
+                showIcon
+                style={{ marginBottom: 16 }}
+              />
+            )}
+            
+            {(!user?.verificationStatus && !user?.idFrontUrl && !user?.selfieWithIdUrl) && (
+              <Alert
+                message="Not Submitted"
+                description="You haven't submitted your verification documents yet. Upload your ID and selfie to become a verified seller."
+                type="info"
+                showIcon
+                style={{ marginBottom: 16, background: '#ff6b6b', border: '1px solid #6c757d' }}
+              />
+            )}
+            
+            {user?.verificationStatus === 'rejected' && (
+              <Alert
+                message="Unverified Seller ✖"
+                description={user.verificationNotes || 'Your verification was rejected. Please re-upload your documents.'}
+                type="error"
+                showIcon
+                style={{ marginBottom: 16 }}
+              />
+            )}
+
+            {user.verificationStatus === 'verified' && (
+              <Alert
+                message="Verified Seller"
+                description="Your identity has been verified. You are now a verified seller!"
+                type="success"
+                showIcon
+                style={{ marginBottom: 16 }}
+              />
+            )}
+
+            {(!user?.verificationStatus || user?.verificationStatus !== 'verified') && (
+              <>
+                <Space direction="vertical" size="large" style={{ width: '100%' }}>
+                  <div>
+                    <Text strong>ID Front (Aadhaar/PAN) *</Text>
+                    <Upload
+                      beforeUpload={(file) => beforeUpload(file, 'idFront')}
+                      accept=".jpg,.jpeg,.png,.pdf"
+                      maxCount={1}
+                      showUploadList={false}
+                    >
+                      <Button icon={<UploadOutlined />} block style={{ marginTop: 8 }}>
+                        {(idFrontPreview || user.idFrontUrl) ? 'Change File' : 'Upload ID Front'}
+                      </Button>
+                    </Upload>
+                    {(idFrontPreview || user.idFrontUrl) && (
+                      <div style={{ marginTop: 8 }}>
+                        <Image
+                          src={idFrontPreview || user.idFrontUrl}
+                          alt="ID Front"
+                          height={100}
+                          preview={false}
+                          style={{ cursor: 'pointer' }}
+                          onClick={() => showPreview(idFrontPreview || user.idFrontUrl)}
+                        />
+                        <Button 
+                          type="link" 
+                          icon={<EyeOutlined />}
+                          onClick={() => showPreview(idFrontPreview || user.idFrontUrl)}
+                        >
+                          View
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+
+                  <div>
+                    <Text strong>ID Back (Optional - Required for Aadhaar)</Text>
+                    <Upload
+                      beforeUpload={(file) => beforeUpload(file, 'idBack')}
+                      accept=".jpg,.jpeg,.png,.pdf"
+                      maxCount={1}
+                      showUploadList={false}
+                    >
+                      <Button icon={<UploadOutlined />} block style={{ marginTop: 8 }}>
+                        {(idBackPreview || user.idBackUrl) ? 'Change File' : 'Upload ID Back'}
+                      </Button>
+                    </Upload>
+                    {(idBackPreview || user.idBackUrl) && (
+                      <div style={{ marginTop: 8 }}>
+                        <Image
+                          src={idBackPreview || user.idBackUrl}
+                          alt="ID Back"
+                          height={100}
+                          preview={false}
+                          style={{ cursor: 'pointer' }}
+                          onClick={() => showPreview(idBackPreview || user.idBackUrl)}
+                        />
+                        <Button 
+                          type="link" 
+                          icon={<EyeOutlined />}
+                          onClick={() => showPreview(idBackPreview || user.idBackUrl)}
+                        >
+                          View
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+
+                  <div>
+                    <Text strong>Selfie Holding ID *</Text>
+                    <Upload
+                      beforeUpload={(file) => beforeUpload(file, 'selfie')}
+                      accept=".jpg,.jpeg,.png,.pdf"
+                      maxCount={1}
+                      showUploadList={false}
+                    >
+                      <Button icon={<UploadOutlined />} block style={{ marginTop: 8 }}>
+                        {(selfiePreview || user.selfieWithIdUrl) ? 'Change File' : 'Upload Selfie'}
+                      </Button>
+                    </Upload>
+                    {(selfiePreview || user.selfieWithIdUrl) && (
+                      <div style={{ marginTop: 8 }}>
+                        <Image
+                          src={selfiePreview || user.selfieWithIdUrl}
+                          alt="Selfie"
+                          height={100}
+                          preview={false}
+                          style={{ cursor: 'pointer' }}
+                          onClick={() => showPreview(selfiePreview || user.selfieWithIdUrl)}
+                        />
+                        <Button 
+                          type="link" 
+                          icon={<EyeOutlined />}
+                          onClick={() => showPreview(selfiePreview || user.selfieWithIdUrl)}
+                        >
+                          View
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+
+                  <Button
+                    type="primary"
+                    block
+                    size="large"
+                    loading={uploadingDocs}
+                    onClick={handleDocumentUpload}
+                    disabled={!idFrontFile || !selfieFile}
+                  >
+                    {user?.verificationStatus === 'rejected' ? 'Re-upload Documents' : 'Submit Documents for Verification'}
+                  </Button>
+
+                  <Text type="secondary" style={{ fontSize: '12px' }}>
+                    * Allowed formats: JPG, PNG, PDF | Max file size: 5MB
+                  </Text>
+                </Space>
+              </>
+            )}
+
+            {user?.verificationStatus === 'verified' && (
+              <Space direction="vertical" style={{ width: '100%' }}>
+                {user?.idFrontUrl && (
+                  <div>
+                    <Text strong>ID Front:</Text>
+                    <div style={{ marginTop: 8 }}>
+                      <Image
+                        src={user.idFrontUrl}
+                        alt="ID Front"
+                        height={100}
+                        preview={false}
+                        style={{ cursor: 'pointer' }}
+                        onClick={() => showPreview(user.idFrontUrl)}
+                      />
+                      <Button 
+                        type="link" 
+                        icon={<EyeOutlined />}
+                        onClick={() => showPreview(user.idFrontUrl)}
+                      >
+                        View
+                      </Button>
+                    </div>
+                  </div>
+                )}
+                {user?.idBackUrl && (
+                  <div>
+                    <Text strong>ID Back:</Text>
+                    <div style={{ marginTop: 8 }}>
+                      <Image
+                        src={user.idBackUrl}
+                        alt="ID Back"
+                        height={100}
+                        preview={false}
+                        style={{ cursor: 'pointer' }}
+                        onClick={() => showPreview(user.idBackUrl)}
+                      />
+                      <Button 
+                        type="link" 
+                        icon={<EyeOutlined />}
+                        onClick={() => showPreview(user.idBackUrl)}
+                      >
+                        View
+                      </Button>
+                    </div>
+                  </div>
+                )}
+                {user?.selfieWithIdUrl && (
+                  <div>
+                    <Text strong>Selfie:</Text>
+                    <div style={{ marginTop: 8 }}>
+                      <Image
+                        src={user.selfieWithIdUrl}
+                        alt="Selfie"
+                        height={100}
+                        preview={false}
+                        style={{ cursor: 'pointer' }}
+                        onClick={() => showPreview(user.selfieWithIdUrl)}
+                      />
+                      <Button 
+                        type="link" 
+                        icon={<EyeOutlined />}
+                        onClick={() => showPreview(user.selfieWithIdUrl)}
+                      >
+                        View
+                      </Button>
+                    </div>
+                  </div>
+                )}
+                {user?.verifiedAt && (
+                  <Text type="secondary">
+                    Verified on: {new Date(user.verifiedAt).toLocaleString()}
+                  </Text>
+                )}
+              </Space>
+            )}
+          </Card>
         </Col>
       </Row>
+
+      {/* Image Preview Modal */}
+      <Modal
+        title="Document Preview"
+        open={previewModalVisible}
+        onCancel={() => setPreviewModalVisible(false)}
+        footer={null}
+        width={800}
+      >
+        {previewImage && (
+          <Image src={previewImage} alt="Preview" style={{ width: '100%' }} />
+        )}
+      </Modal>
     </div>
   );
 }

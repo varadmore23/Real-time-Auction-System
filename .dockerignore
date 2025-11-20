@@ -17,7 +17,6 @@ README.md
 CONTRIBUTING.md
 LICENSE
 *.md
-
 # Node.js
 node_modules/
 npm-debug.log*
@@ -81,3 +80,4 @@ uploads/*
 
 # Scripts (not needed in container)
 scripts/
+

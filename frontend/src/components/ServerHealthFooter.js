@@ -21,9 +21,9 @@ const ServerHealthFooter = () => {
     try {
       const status = await auctionAPI.getServerStatus();
       setServerStatus({
-        serverHealthy: status.serverHealthy || false,
+        serverHealthy: status.serverHealthy !== false,
         logicalClock: status.logicalClock || 0,
-        serverId: status.serverId || '?',
+        serverId: status.serverId || 'N/A',
         isCoordinator: status.isCoordinator || false,
         loading: false
       });
@@ -31,6 +31,7 @@ const ServerHealthFooter = () => {
       setServerStatus(prev => ({
         ...prev,
         serverHealthy: false,
+        serverId: 'N/A',
         loading: false
       }));
     }
@@ -104,7 +105,7 @@ const ServerHealthFooter = () => {
         </div>
         
         <div style={{ opacity: 0.6, fontSize: '11px' }}>
-          DOAS v1.0
+          Real-Time Auction System v1.0
         </div>
       </div>
     </div>

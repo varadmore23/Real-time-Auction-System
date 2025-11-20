@@ -5,37 +5,37 @@ export const useThemeColors = () => {
 
   return {
     // Background colors
-    bgPrimary: isDarkMode ? '#010226' : '#ffffff',
-    bgSecondary: isDarkMode ? '#011836' : '#f4fcfe',
-    bgTertiary: isDarkMode ? '#012451' : '#e9f9fc',
-    cardBg: isDarkMode ? '#011836' : '#ffffff',
-    headerBg: isDarkMode ? '#010226' : '#023e8a',
+    bgPrimary: isDarkMode ? '#010226' : '#fafafa',
+    bgSecondary: isDarkMode ? '#011836' : '#fafafa',
+    bgTertiary: isDarkMode ? '#012451' : '#fafafa',
+    cardBg: isDarkMode ? '#011836' : '#fafafa',
+    headerBg: isDarkMode ? '#010226' : '#000000',
 
     // Text colors
-    textPrimary: isDarkMode ? '#effafd' : '#010226',
-    textSecondary: isDarkMode ? '#caf0f8' : '#012451',
-    textTertiary: isDarkMode ? '#90e0ef' : '#00486e',
+    textPrimary: isDarkMode ? '#effafd' : '#000000',
+    textSecondary: isDarkMode ? '#caf0f8' : '#6c757d',
+    textTertiary: isDarkMode ? '#90e0ef' : '#6c757d',
 
     // Border colors
-    borderColor: isDarkMode ? '#012451' : '#d2f3f9',
+    borderColor: isDarkMode ? '#012451' : '#6c757d',
 
     // Accent colors
-    accentPrimary: isDarkMode ? '#48cae4' : '#0077b6',
-    accentSecondary: isDarkMode ? '#00b4d8' : '#00b4d8',
-    accentTertiary: isDarkMode ? '#90e0ef' : '#48cae4',
+    accentPrimary: isDarkMode ? '#48cae4' : '#ff6b6b',
+    accentSecondary: isDarkMode ? '#6c757d' : '#6c757d',
+    accentTertiary: isDarkMode ? '#90e0ef' : '#ff6b6b',
 
     // Status colors
-    successColor: isDarkMode ? '#0096c7' : '#0096c7',
-    warningColor: isDarkMode ? '#48cae4' : '#00b4d8',
-    errorColor: isDarkMode ? '#0077b6' : '#023e8a',
-    infoColor: isDarkMode ? '#ade8f4' : '#90e0ef',
+    successColor: isDarkMode ? '#51cf66' : '#51cf66',
+    warningColor: isDarkMode ? '#48cae4' : '#FFEB3B',
+    errorColor: isDarkMode ? '#6c757d' : '#FF4D4D',
+    infoColor: isDarkMode ? '#ade8f4' : '#6c757d',
 
     // Gradients
     gradientPrimary: isDarkMode 
-      ? 'linear-gradient(135deg, #0077b6 0%, #48cae4 100%)'
-      : 'linear-gradient(135deg, #0077b6 0%, #00b4d8 100%)',
-    gradientSecondary: 'linear-gradient(135deg, #023e8a 0%, #0077b6 100%)',
-    gradientLogin: 'linear-gradient(135deg, #023e8a 0%, #0077b6 50%, #00b4d8 100%)',
+      ? 'linear-gradient(135deg, #6c757d 0%, #48cae4 100%)'
+      : 'linear-gradient(135deg, #000000 0%, #6c757d 100%)',
+    gradientSecondary: 'linear-gradient(135deg, #000000 0%, #6c757d 100%)',
+    gradientLogin: 'linear-gradient(135deg, #000000 0%, #6c757d 50%, #6c757d 100%)',
 
     // Shadows
     shadowSm: isDarkMode 

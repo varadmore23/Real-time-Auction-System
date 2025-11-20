@@ -49,6 +49,46 @@ public class Auction {
     @Column(name = "updated_at", nullable = false)
     private LocalDateTime updatedAt;
     
+    @Column(name = "locked_until")
+    private LocalDateTime lockedUntil;
+    
+    @Column(name = "is_flagged", nullable = false)
+    private Boolean isFlagged = false;
+    
+    @Column(name = "flagged_reason", columnDefinition = "TEXT")
+    private String flaggedReason;
+    
+    @Column(name = "flagged_at")
+    private LocalDateTime flaggedAt;
+    
+    @Column(name = "flagged_by_admin_id")
+    private UUID flaggedByAdminId;
+    
+    // Image verification fields (non-breaking additions)
+    @Column(name = "fraud_risk_score")
+    private Integer fraudRiskScore;
+    
+    @Column(name = "reverse_matches", columnDefinition = "TEXT")
+    private String reverseMatches; // JSON string
+    
+    @Column(name = "is_stock_image")
+    private Boolean isStockImage = false;
+    
+    @Column(name = "is_duplicate")
+    private Boolean isDuplicate = false;
+    
+    @Column(name = "image_validation_status", length = 20)
+    private String imageValidationStatus = "pending"; // pending, approved, flagged, rejected
+    
+    @Column(name = "validated_at")
+    private LocalDateTime validatedAt;
+    
+    @Column(name = "validated_by_admin_id")
+    private UUID validatedByAdminId;
+    
+    @Column(name = "image_validation_notes", columnDefinition = "TEXT")
+    private String imageValidationNotes;
+    
     // Constructors
     public Auction() {}
     
@@ -114,6 +154,60 @@ public class Auction {
     
     public LocalDateTime getUpdatedAt() { return updatedAt; }
     public void setUpdatedAt(LocalDateTime updatedAt) { this.updatedAt = updatedAt; }
+    
+    public LocalDateTime getLockedUntil() { return lockedUntil; }
+    public void setLockedUntil(LocalDateTime lockedUntil) { this.lockedUntil = lockedUntil; }
+    
+    public Boolean getIsFlagged() { return isFlagged != null ? isFlagged : false; }
+    public void setIsFlagged(Boolean isFlagged) { this.isFlagged = isFlagged; }
+    
+    public String getFlaggedReason() { return flaggedReason; }
+    public void setFlaggedReason(String flaggedReason) { this.flaggedReason = flaggedReason; }
+    
+    public LocalDateTime getFlaggedAt() { return flaggedAt; }
+    public void setFlaggedAt(LocalDateTime flaggedAt) { this.flaggedAt = flaggedAt; }
+    
+    public UUID getFlaggedByAdminId() { return flaggedByAdminId; }
+    public void setFlaggedByAdminId(UUID flaggedByAdminId) { this.flaggedByAdminId = flaggedByAdminId; }
+    
+    // Image verification getters and setters
+    public Integer getFraudRiskScore() { return fraudRiskScore; }
+    public void setFraudRiskScore(Integer fraudRiskScore) { this.fraudRiskScore = fraudRiskScore; }
+    
+    public String getReverseMatches() { return reverseMatches; }
+    public void setReverseMatches(String reverseMatches) { this.reverseMatches = reverseMatches; }
+    
+    public Boolean getIsStockImage() { return isStockImage != null ? isStockImage : false; }
+    public void setIsStockImage(Boolean isStockImage) { this.isStockImage = isStockImage; }
+    
+    public Boolean getIsDuplicate() { return isDuplicate != null ? isDuplicate : false; }
+    public void setIsDuplicate(Boolean isDuplicate) { this.isDuplicate = isDuplicate; }
+    
+    public String getImageValidationStatus() { return imageValidationStatus != null ? imageValidationStatus : "pending"; }
+    public void setImageValidationStatus(String imageValidationStatus) { this.imageValidationStatus = imageValidationStatus; }
+    
+    public LocalDateTime getValidatedAt() { return validatedAt; }
+    public void setValidatedAt(LocalDateTime validatedAt) { this.validatedAt = validatedAt; }
+    
+    public UUID getValidatedByAdminId() { return validatedByAdminId; }
+    public void setValidatedByAdminId(UUID validatedByAdminId) { this.validatedByAdminId = validatedByAdminId; }
+    
+    public String getImageValidationNotes() { return imageValidationNotes; }
+    public void setImageValidationNotes(String imageValidationNotes) { this.imageValidationNotes = imageValidationNotes; }
+    
+    /**
+     * Check if auction image is approved (required for auction to go live)
+     */
+    public boolean isImageApproved() {
+        return "approved".equals(imageValidationStatus);
+    }
+    
+    /**
+     * Check if auction is currently locked
+     */
+    public boolean isLocked() {
+        return lockedUntil != null && LocalDateTime.now().isBefore(lockedUntil);
+    }
     
     @Override
     public String toString() {

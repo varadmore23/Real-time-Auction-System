@@ -33,6 +33,151 @@ public class UserService {
     private BidRepository bidRepository;
     
     /**
+     * Register a new user via Firebase
+     * IMPORTANT: Password is NOT stored - Firebase handles authentication
+     * For Google users: If email exists, update firebase_uid instead of rejecting
+     */
+    @Transactional
+    public User registerFirebaseUser(String firebaseUid, String email, String username) {
+        try {
+            // Check if Firebase UID already exists
+            if (userRepository.findByFirebaseUid(firebaseUid).isPresent()) {
+                logger.info("Firebase user already registered: {}", firebaseUid);
+                return userRepository.findByFirebaseUid(firebaseUid).get();
+            }
+            
+            // Check if email already exists - for Google/Firebase users, update their firebase_uid
+            if (userRepository.findByEmail(email).isPresent()) {
+                User existingUser = userRepository.findByEmail(email).get();
+                
+                // If user exists but has different/no firebase_uid, update it
+                if (existingUser.getFirebaseUid() == null || 
+                    existingUser.getFirebaseUid().isEmpty() || 
+                    !existingUser.getFirebaseUid().equals(firebaseUid)) {
+                    existingUser.setFirebaseUid(firebaseUid);
+                    existingUser.setUpdatedAt(LocalDateTime.now());
+                    User updatedUser = userRepository.save(existingUser);
+                    logger.info("Updated existing user with Firebase UID: {} (email: {})", firebaseUid, email);
+                    return updatedUser;
+                } else {
+                    // User already has this Firebase UID - just return it
+                    logger.info("User already registered with this Firebase UID: {}", email);
+                    return existingUser;
+                }
+            }
+            
+            // Check if username already exists - if so, generate a unique one
+            String finalUsername = username;
+            if (userRepository.findByUsername(username).isPresent()) {
+                // Generate unique username for Google users by appending random suffix
+                int attempt = 1;
+                while (userRepository.findByUsername(finalUsername).isPresent() && attempt < 100) {
+                    finalUsername = username + "_" + (int)(Math.random() * 10000);
+                    attempt++;
+                }
+                
+                if (userRepository.findByUsername(finalUsername).isPresent()) {
+                    throw new RuntimeException("Unable to generate unique username");
+                }
+                
+                logger.info("Username '{}' already exists, using '{}' instead", username, finalUsername);
+            }
+            
+            // Create new user with Firebase UID (NO password stored)
+            User user = new User();
+            user.setFirebaseUid(firebaseUid);
+            user.setUsername(finalUsername);
+            user.setEmail(email);
+            user.setPasswordHash(null); // No password - Firebase handles auth
+            user.setCreatedAt(LocalDateTime.now());
+            user.setUpdatedAt(LocalDateTime.now());
+            
+            User savedUser = userRepository.save(user);
+            logger.info("Firebase user registered successfully: {} (UID: {})", finalUsername, firebaseUid);
+            return savedUser;
+            
+        } catch (Exception e) {
+            logger.error("Failed to register Firebase user: {}", username, e);
+            throw new RuntimeException("Failed to register user: " + e.getMessage(), e);
+        }
+    }
+    
+    /**
+     * Get user by Firebase UID
+     */
+    public User getUserByFirebaseUid(String firebaseUid) {
+        try {
+            return userRepository.findByFirebaseUid(firebaseUid).orElse(null);
+        } catch (Exception e) {
+            logger.error("Failed to get user by Firebase UID: {}", firebaseUid, e);
+            return null;
+        }
+    }
+    
+    /**
+     * Get user by email
+     */
+    public User getUserByEmail(String email) {
+        try {
+            return userRepository.findByEmail(email).orElse(null);
+        } catch (Exception e) {
+            logger.error("Failed to get user by email: {}", email, e);
+            return null;
+        }
+    }
+    
+    /**
+     * Update user
+     */
+    @Transactional
+    public User updateUser(User user) {
+        try {
+            user.setUpdatedAt(LocalDateTime.now());
+            return userRepository.save(user);
+        } catch (Exception e) {
+            logger.error("Failed to update user: {}", user.getId(), e);
+            throw new RuntimeException("Failed to update user", e);
+        }
+    }
+    
+    /**
+     * Get email by username (for username-based login with Firebase)
+     */
+    public String getEmailByUsername(String username) {
+        try {
+            User user = userRepository.findByUsername(username).orElse(null);
+            return user != null ? user.getEmail() : null;
+        } catch (Exception e) {
+            logger.error("Failed to get email by username: {}", username, e);
+            return null;
+        }
+    }
+    
+    /**
+     * Check if username is available
+     */
+    public boolean isUsernameAvailable(String username) {
+        try {
+            return userRepository.findByUsername(username).isEmpty();
+        } catch (Exception e) {
+            logger.error("Failed to check username availability: {}", username, e);
+            return false;
+        }
+    }
+    
+    /**
+     * Check if email is available
+     */
+    public boolean isEmailAvailable(String email) {
+        try {
+            return userRepository.findByEmail(email).isEmpty();
+        } catch (Exception e) {
+            logger.error("Failed to check email availability: {}", email, e);
+            return false;
+        }
+    }
+    
+    /**
      * Register a new user
      */
     @Transactional
@@ -71,17 +216,23 @@ public class UserService {
      */
     public User loginUser(String username, String password) {
         try {
+            logger.debug("Attempting login for username: {}", username);
             User user = userRepository.findByUsername(username).orElse(null);
+            
             if (user == null) {
                 logger.warn("Login attempt with non-existent username: {}", username);
                 return null;
             }
             
+            String hashedPassword = hashPassword(password);
+            logger.debug("Password hash for input: {}, stored hash: {}", hashedPassword, user.getPasswordHash());
+            
             if (verifyPassword(password, user.getPasswordHash())) {
-                logger.info("User logged in successfully: {}", username);
+                logger.info("User logged in successfully: {} (ID: {})", username, user.getId());
                 return user;
             } else {
-                logger.warn("Invalid password for user: {}", username);
+                logger.warn("Invalid password for user: {} (expected hash: {}, got: {})", 
+                           username, user.getPasswordHash(), hashedPassword);
                 return null;
             }
             

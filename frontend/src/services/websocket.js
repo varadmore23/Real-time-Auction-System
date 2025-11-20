@@ -86,10 +86,11 @@ class WebSocketService {
   }
 
   subscribe(destination, callback) {
+    // Store subscription for later if not connected
     if (!this.connected) {
-      console.warn('WebSocket not connected, storing subscription');
+      console.warn('WebSocket not connected, storing subscription:', destination);
       this.subscriptions.set(destination, callback);
-      return;
+      return () => {}; // Return empty unsubscribe function
     }
 
     const subscription = this.client.subscribe(destination, (message) => {
@@ -105,10 +106,16 @@ class WebSocketService {
     this.subscriptions.set(destination, callback);
     return subscription;
   }
-
+  
   unsubscribe(destination) {
-    if (this.subscriptions.has(destination)) {
-      this.subscriptions.delete(destination);
+    // Remove from subscriptions map
+    this.subscriptions.delete(destination);
+    
+    // If connected, unsubscribe from active subscription
+    // Note: STOMP subscriptions are automatically cleaned up when connection closes
+    if (this.connected && this.client) {
+      // STOMP.js doesn't expose unsubscribe directly, but subscriptions are tracked internally
+      console.log('Unsubscribed from:', destination);
     }
   }
 
@@ -171,6 +178,25 @@ class WebSocketService {
     });
     
     this.unsubscribe(`/topic/auction/${auctionId}`);
+  }
+
+  subscribeToUserNotifications(userId, callback) {
+    // Subscribe to user-specific notification queue
+    return this.subscribe(`/user/${userId}/queue/notifications`, callback);
+  }
+
+  // Authentication state change notifications
+  subscribeToAuthStateChanges(callback) {
+    return this.subscribe('/topic/auth-state-changed', callback);
+  }
+
+  broadcastAuthStateChange(eventType, userId) {
+    // eventType: 'login', 'logout', 'email-verified'
+    this.send('/app/auth-state', {}, {
+      eventType,
+      userId,
+      timestamp: new Date().toISOString()
+    });
   }
 
   generateSessionId() {

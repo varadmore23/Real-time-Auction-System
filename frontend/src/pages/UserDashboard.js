@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Card, Row, Col, Typography, Statistic, List, Tag, Button, Tabs, Space, message } from 'antd';
+import { Card, Row, Col, Typography, Statistic, List, Tag, Button, Tabs, Space, message, notification, Badge } from 'antd';
 import { 
   TrophyOutlined, 
   DollarOutlined, 
@@ -7,10 +7,12 @@ import {
   ClockCircleOutlined,
   ShoppingCartOutlined,
   CheckCircleOutlined,
-  UserOutlined
+  UserOutlined,
+  MessageOutlined
 } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
-import { auctionAPI } from '../services/api';
+import { auctionAPI, userAPI } from '../services/api';
+import websocketService from '../services/websocket';
 import moment from 'moment';
 
 const { Title, Text } = Typography;
@@ -22,11 +24,84 @@ function UserDashboard() {
   const [myAuctions, setMyAuctions] = useState([]);
   const [myBids, setMyBids] = useState([]);
   const [wonAuctions, setWonAuctions] = useState([]);
+  const [userMessages, setUserMessages] = useState([]);
+  const [unreadCount, setUnreadCount] = useState(0);
   const [activeTab, setActiveTab] = useState('1');
 
   useEffect(() => {
     loadUserData();
+    
+    // Connect to WebSocket and listen for winner notifications
+    const user = JSON.parse(localStorage.getItem('user'));
+    if (user && user.id) {
+      websocketService.connect().then(() => {
+        // Subscribe to user-specific notifications
+        websocketService.subscribe(`/user/${user.id}/queue/notifications`, (data) => {
+          if (data.type === 'AUCTION_WON') {
+            // Show notification
+            notification.success({
+              message: 'Congratulations! You Won an Auction!',
+              description: data.message || `You won the auction: ${data.auctionTitle}`,
+              duration: 10,
+              placement: 'topRight',
+            });
+            
+            // Reload won auctions
+            loadWonAuctions();
+          } else if (data.type === 'REPORT_ACCEPTED' || data.type === 'REPORT_REJECTED') {
+            // Reload messages when report is reviewed
+            loadUserMessages();
+            notification.info({
+              message: 'Report Update',
+              description: data.message,
+              duration: 5,
+              placement: 'topRight',
+            });
+          }
+        });
+        
+        // Also subscribe to general notifications topic
+        websocketService.subscribe(`/topic/user/${user.id}/notifications`, (data) => {
+          if (data.type === 'AUCTION_WON') {
+            notification.success({
+              message: 'Congratulations! You Won an Auction!',
+              description: data.message || `You won the auction: ${data.auctionTitle}`,
+              duration: 10,
+              placement: 'topRight',
+            });
+            
+            loadWonAuctions();
+          }
+        });
+      }).catch(error => {
+        console.error('Failed to connect to WebSocket:', error);
+      });
+    }
+    
+    return () => {
+      // Cleanup subscriptions on unmount
+      const user = JSON.parse(localStorage.getItem('user'));
+      if (user) {
+        websocketService.unsubscribe(`/user/${user.id}/queue/notifications`);
+        websocketService.unsubscribe(`/topic/user/${user.id}/notifications`);
+      }
+    };
   }, []);
+  
+  const loadWonAuctions = async () => {
+    try {
+      const user = JSON.parse(localStorage.getItem('user'));
+      if (!user) return;
+      
+      const wonAuctionsResponse = await fetch(`/api/users/${user.id}/won-auctions`);
+      if (wonAuctionsResponse.ok) {
+        const wonAuctions = await wonAuctionsResponse.json();
+        setWonAuctions(wonAuctions);
+      }
+    } catch (error) {
+      console.error('Failed to load won auctions:', error);
+    }
+  };
 
   const loadUserData = async () => {
     try {
@@ -48,17 +123,45 @@ function UserDashboard() {
       }
 
       // Load won auctions using dedicated endpoint
-      const wonAuctionsResponse = await fetch(`/api/users/${user.id}/won-auctions`);
-      if (wonAuctionsResponse.ok) {
-        const wonAuctions = await wonAuctionsResponse.json();
-        setWonAuctions(wonAuctions);
-      }
+      await loadWonAuctions();
+
+      // Load user messages
+      await loadUserMessages();
 
       setLoading(false);
     } catch (error) {
       console.error('Failed to load user data:', error);
       message.error('Failed to load dashboard data');
       setLoading(false);
+    }
+  };
+
+  const loadUserMessages = async () => {
+    try {
+      const user = JSON.parse(localStorage.getItem('user'));
+      if (!user) return;
+      
+      const messages = await userAPI.getMessages(user.id);
+      setUserMessages(messages);
+      
+      const unreadData = await userAPI.getUnreadCount(user.id);
+      setUnreadCount(unreadData.unreadCount || 0);
+    } catch (error) {
+      console.error('Failed to load messages:', error);
+    }
+  };
+
+  const handleMarkAsRead = async (messageId) => {
+    try {
+      const user = JSON.parse(localStorage.getItem('user'));
+      if (!user) return;
+      
+      await userAPI.markMessageAsRead(user.id, messageId);
+      await loadUserMessages(); // Reload messages
+      message.success('Message marked as read');
+    } catch (error) {
+      console.error('Failed to mark message as read:', error);
+      message.error('Failed to mark message as read');
     }
   };
 
@@ -180,9 +283,9 @@ function UserDashboard() {
                         <Text>{auction.description}</Text>
                         <Space>
                           <Text type="secondary">Starting Price:</Text>
-                          <Text strong>${auction.startingPrice}</Text>
+                          <Text strong>₹{auction.startingPrice}</Text>
                           <Text type="secondary">Current Price:</Text>
-                          <Text strong style={{ color: '#1890ff' }}>${auction.currentPrice}</Text>
+                          <Text strong style={{ color: '#1890ff' }}>₹{auction.currentPrice}</Text>
                         </Space>
                         <Text type="secondary">
                           Created: {moment(auction.createdAt).format('MMM DD, YYYY HH:mm')}
@@ -214,7 +317,7 @@ function UserDashboard() {
                   <List.Item.Meta
                     title={
                       <Space>
-                        <Text strong>Bid Amount: ${bid.amount}</Text>
+                        <Text strong>Bid Amount: ₹{bid.amount}</Text>
                         <Tag color="blue">Server {bid.serverId}</Tag>
                       </Space>
                     }
@@ -271,12 +374,87 @@ function UserDashboard() {
                         <Space>
                           <Text type="secondary">Winning Bid:</Text>
                           <Text strong style={{ color: '#52c41a', fontSize: '16px' }}>
-                            ${auction.winningBid?.amount}
+                            ?{auction.winningBid?.amount}
                           </Text>
                         </Space>
                         <Text type="secondary">
                           Won on: {moment(auction.endTime).format('MMM DD, YYYY HH:mm')}
                         </Text>
+                      </Space>
+                    }
+                  />
+                </List.Item>
+              )}
+            />
+          </TabPane>
+
+          <TabPane 
+            tab={
+              <span>
+                <MessageOutlined />
+                Messages
+                {unreadCount > 0 && (
+                  <Badge count={unreadCount} overflowCount={99} style={{ marginLeft: 8 }} />
+                )}
+              </span>
+            } 
+            key="4"
+          >
+            <List
+              loading={loading}
+              dataSource={userMessages}
+              locale={{ emptyText: 'No messages' }}
+              renderItem={msg => (
+                <List.Item
+                  style={{
+                    backgroundColor: msg.read ? '#fafafa' : '#f0f7ff',
+                    padding: '16px',
+                    marginBottom: '8px',
+                    borderRadius: '8px',
+                    border: msg.read ? '1px solid #e8e8e8' : '1px solid #6c757d'
+                  }}
+                  actions={[
+                    !msg.read && (
+                      <Button 
+                        type="link" 
+                        size="small"
+                        onClick={() => handleMarkAsRead(msg.id)}
+                      >
+                        Mark as Read
+                      </Button>
+                    ),
+                    msg.auctionId && (
+                      <Button 
+                        type="link" 
+                        size="small"
+                        onClick={() => navigate(`/auctions/${msg.auctionId}`)}
+                      >
+                        View Auction
+                      </Button>
+                    )
+                  ]}
+                >
+                  <List.Item.Meta
+                    title={
+                      <Space>
+                        <Text strong>{msg.subject}</Text>
+                        <Tag color={
+                          msg.status === 'REVIEWED' || msg.status === 'ACCEPTED' ? 'green' :
+                          msg.status === 'REJECTED' ? 'red' : 'orange'
+                        }>
+                          {msg.status}
+                        </Tag>
+                        {!msg.read && <Badge dot />}
+                      </Space>
+                    }
+                    description={
+                      <Space direction="vertical" size="small" style={{ width: '100%' }}>
+                        <Text>{msg.content}</Text>
+                        <Space>
+                          <Text type="secondary" style={{ fontSize: '12px' }}>
+                            {moment(msg.createdAt).format('MMM DD, YYYY HH:mm')}
+                          </Text>
+                        </Space>
                       </Space>
                     }
                   />
@@ -291,4 +469,5 @@ function UserDashboard() {
 }
 
 export default UserDashboard;
+
 

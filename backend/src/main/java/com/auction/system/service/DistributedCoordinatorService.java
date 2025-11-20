@@ -339,6 +339,7 @@ public class DistributedCoordinatorService extends UnicastRemoteObject implement
     @Override
     public void startBullyElection(int initiatorId) throws RemoteException {
         if (electionInProgress) {
+            logger.info("Election already in progress, ignoring request from server {}", initiatorId);
             return;
         }
         
@@ -346,33 +347,57 @@ public class DistributedCoordinatorService extends UnicastRemoteObject implement
         electionParticipants.clear();
         electionParticipants.add(initiatorId);
         
-        logger.info("Starting bully election initiated by server {}", initiatorId);
+        logger.info("Starting bully election initiated by server {} (current server: {})", initiatorId, serverId);
+        
+        // Get all known servers (including self)
+        List<Integer> allServers = new ArrayList<>(peerServices.keySet());
+        allServers.add(serverId);
+        Collections.sort(allServers);
         
         // Send election messages to higher ID servers
-        List<Integer> higherIdServers = peerServices.keySet().stream()
+        List<Integer> higherIdServers = allServers.stream()
                 .filter(id -> id > serverId)
                 .sorted()
                 .toList();
         
+        logger.info("Server {} has {} higher ID servers: {}", serverId, higherIdServers.size(), higherIdServers);
+        
         if (higherIdServers.isEmpty()) {
-            // No higher ID servers, become coordinator
+            // No higher ID servers, this server becomes coordinator
+            logger.info("Server {} has no higher ID servers, becoming coordinator", serverId);
             becomeCoordinator();
         } else {
             // Send election messages to higher ID servers
+            final AtomicInteger responseCount = new AtomicInteger(0);
+            final int totalHigherServers = higherIdServers.size();
+            
             for (int higherId : higherIdServers) {
                 try {
+                    logger.info("Sending election message from server {} to server {}", serverId, higherId);
                     peerServices.get(higherId).handleElectionMessage(serverId, initiatorId);
+                    responseCount.incrementAndGet();
                 } catch (RemoteException e) {
-                    logger.warn("Failed to send election message to server {}", higherId);
+                    logger.warn("Failed to send election message to server {}: {}", higherId, e.getMessage());
                 }
             }
             
-            // Wait for responses
+            // Wait for responses (or timeout)
             executorService.submit(() -> {
                 try {
-                    Thread.sleep(5000);
+                    Thread.sleep(5000); // Wait 5 seconds for responses
+                    
                     if (electionInProgress) {
-                        becomeCoordinator();
+                        // If no responses or all servers are down, become coordinator
+                        // According to Bully algorithm: if no higher servers respond, become coordinator
+                        if (responseCount.get() == 0) {
+                            logger.info("Server {} received no responses from higher servers, becoming coordinator", serverId);
+                            becomeCoordinator();
+                        } else {
+                            logger.info("Server {} received {} responses from higher servers, waiting for coordinator announcement", 
+                                       serverId, responseCount.get());
+                            // Higher servers will initiate their own election - wait for coordinator announcement
+                            // Don't reset election flag yet - wait for coordinator message
+                        }
                     }
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
@@ -383,16 +408,26 @@ public class DistributedCoordinatorService extends UnicastRemoteObject implement
     
     @Override
     public void handleElectionMessage(int candidateId, int senderId) throws RemoteException {
-        logger.info("Received election message from server {} for candidate {}", senderId, candidateId);
+        logger.info("Received election message from server {} for candidate {} (current server: {})", 
+                   senderId, candidateId, serverId);
         
         if (candidateId < serverId) {
-            // Send OK message and start new election
+            // This server has higher ID, so it should respond with OK and start its own election
+            logger.info("Server {} has higher ID than candidate {}, responding OK and starting election", 
+                       serverId, candidateId);
             try {
-                peerServices.get(senderId).heartbeat(serverId); // Send OK as heartbeat
+                // Send OK response (via heartbeat)
+                if (peerServices.containsKey(senderId)) {
+                    peerServices.get(senderId).heartbeat(serverId);
+                }
+                // Start own election (as higher ID server)
                 startBullyElection(serverId);
             } catch (RemoteException e) {
-                logger.warn("Failed to respond to election message from {}", senderId);
+                logger.warn("Failed to respond to election message from {}", senderId, e);
             }
+        } else {
+            // This server has lower ID, ignore the election message
+            logger.debug("Server {} has lower ID than candidate {}, ignoring election message", serverId, candidateId);
         }
     }
     

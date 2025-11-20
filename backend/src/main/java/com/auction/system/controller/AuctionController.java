@@ -5,6 +5,7 @@ import com.auction.system.model.Bid;
 import com.auction.system.service.AuctionService;
 import com.auction.system.service.DistributedCoordinatorService;
 import com.auction.system.service.LamportClockService;
+import com.auction.system.service.AuctionReportService;
 import com.auction.system.dto.BidRequest;
 import com.auction.system.dto.AuctionRequest;
 import org.slf4j.Logger;
@@ -12,12 +13,15 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
 
 import jakarta.validation.Valid;
+import java.math.BigDecimal;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import org.hibernate.exception.DataException;
 
 /**
  * REST Controller for auction operations
@@ -37,6 +41,9 @@ public class AuctionController {
     
     @Autowired
     private DistributedCoordinatorService coordinatorService;
+    
+    @Autowired
+    private AuctionReportService reportService;
     
     /**
      * Get all auctions
@@ -85,8 +92,19 @@ public class AuctionController {
      * Create a new auction
      */
     @PostMapping
-    public ResponseEntity<Auction> createAuction(@Valid @RequestBody AuctionRequest request) {
+    public ResponseEntity<?> createAuction(@Valid @RequestBody AuctionRequest request) {
         try {
+            // Validate price range (max 99,999,999.99 for DECIMAL(10,2))
+            if (request.getStartingPrice() != null) {
+                BigDecimal maxPrice = new BigDecimal("99999999.99");
+                if (request.getStartingPrice().compareTo(maxPrice) > 0) {
+                    Map<String, Object> error = new HashMap<>();
+                    error.put("error", "Starting price cannot exceed 99,999,999.99");
+                    error.put("message", "The maximum allowed price is 99,999,999.99");
+                    return ResponseEntity.badRequest().body(error);
+                }
+            }
+            
             int timestamp = lamportClockService.incrementAndGet();
             
             Auction auction = new Auction();
@@ -103,9 +121,23 @@ public class AuctionController {
             logger.info("Created auction {} at timestamp {}", createdAuction.getId(), timestamp);
             return ResponseEntity.ok(createdAuction);
             
+        } catch (org.hibernate.exception.DataException e) {
+            // Handle database constraint violations
+            Map<String, Object> error = new HashMap<>();
+            if (e.getMessage() != null && e.getMessage().contains("numeric field overflow")) {
+                error.put("error", "Price too large");
+                error.put("message", "Starting price cannot exceed 99,999,999.99");
+            } else {
+                error.put("error", "Database error");
+                error.put("message", e.getMessage());
+            }
+            return ResponseEntity.badRequest().body(error);
         } catch (Exception e) {
             logger.error("Failed to create auction", e);
-            return ResponseEntity.internalServerError().build();
+            Map<String, Object> error = new HashMap<>();
+            error.put("error", "Failed to create auction");
+            error.put("message", e.getMessage());
+            return ResponseEntity.internalServerError().body(error);
         }
     }
     
@@ -113,7 +145,7 @@ public class AuctionController {
      * Place a bid on an auction
      */
     @PostMapping("/{auctionId}/bids")
-    public ResponseEntity<Bid> placeBid(@PathVariable String auctionId, 
+    public ResponseEntity<?> placeBid(@PathVariable String auctionId, 
                                        @Valid @RequestBody BidRequest request) {
         try {
             int timestamp = lamportClockService.incrementAndGet();
@@ -130,9 +162,18 @@ public class AuctionController {
             
             return ResponseEntity.ok(bid);
             
+        } catch (RuntimeException e) {
+            logger.error("Failed to place bid on auction: {}", auctionId, e);
+            Map<String, Object> error = new HashMap<>();
+            error.put("error", "Bid failed");
+            error.put("message", e.getMessage());
+            return ResponseEntity.badRequest().body(error);
         } catch (Exception e) {
             logger.error("Failed to place bid on auction: {}", auctionId, e);
-            return ResponseEntity.badRequest().build();
+            Map<String, Object> error = new HashMap<>();
+            error.put("error", "Bid failed");
+            error.put("message", "An unexpected error occurred. Please try again.");
+            return ResponseEntity.badRequest().body(error);
         }
     }
     
@@ -166,6 +207,50 @@ public class AuctionController {
         } catch (Exception e) {
             logger.error("Failed to end auction: {}", auctionId, e);
             return ResponseEntity.internalServerError().build();
+        }
+    }
+    
+    /**
+     * Report an auction
+     * POST /api/auctions/{auctionId}/report
+     */
+    @PostMapping("/{auctionId}/report")
+    public ResponseEntity<?> reportAuction(
+            @PathVariable String auctionId,
+            @RequestParam("reportedByUserId") String reportedByUserId,
+            @RequestParam("reason") String reason,
+            @RequestParam(value = "evidence", required = false) MultipartFile evidence) {
+        try {
+            UUID auctionIdUUID = UUID.fromString(auctionId);
+            UUID reportedByUserIdUUID = UUID.fromString(reportedByUserId);
+            
+            com.auction.system.model.AuctionReport report = reportService.createReport(
+                auctionIdUUID, 
+                reportedByUserIdUUID, 
+                reason, 
+                evidence
+            );
+            
+            Map<String, Object> response = new HashMap<>();
+            response.put("success", true);
+            response.put("message", "Auction reported successfully");
+            response.put("reportId", report.getId().toString());
+            
+            logger.info("Auction {} reported by user {}", auctionId, reportedByUserId);
+            return ResponseEntity.ok(response);
+            
+        } catch (RuntimeException e) {
+            logger.error("Failed to report auction: {}", auctionId, e);
+            Map<String, Object> error = new HashMap<>();
+            error.put("success", false);
+            error.put("message", e.getMessage());
+            return ResponseEntity.badRequest().body(error);
+        } catch (Exception e) {
+            logger.error("Failed to report auction: {}", auctionId, e);
+            Map<String, Object> error = new HashMap<>();
+            error.put("success", false);
+            error.put("message", "An unexpected error occurred. Please try again.");
+            return ResponseEntity.internalServerError().body(error);
         }
     }
     

@@ -1,6 +1,7 @@
 package com.auction.system.dto;
 
 import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Future;
@@ -17,6 +18,7 @@ public class AuctionRequest {
     
     @NotNull(message = "Starting price is required")
     @DecimalMin(value = "0.01", message = "Starting price must be greater than 0")
+    @DecimalMax(value = "99999999.99", message = "Starting price cannot exceed 99,999,999.99")
     private BigDecimal startingPrice;
     
     @NotNull(message = "End time is required")

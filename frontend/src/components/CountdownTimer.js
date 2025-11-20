@@ -1,129 +1,97 @@
-import React, { useState, useEffect } from 'react';
-import { Statistic } from 'antd';
-import { ClockCircleOutlined, FireOutlined } from '@ant-design/icons';
-import moment from 'moment';
+import React, { useEffect, useState, useRef } from "react";
+import "./countdown.css";
 
-const CountdownTimer = ({ endTime, size = 'small' }) => {
-  const [timeLeft, setTimeLeft] = useState(calculateTimeLeft());
+/**
+ * Flip-style Countdown Timer
+ * Props:
+ * - endTime: ISO string or timestamp (ms) or Date object — the end time for the auction
+ * - onComplete: optional callback when reaches zero
+ * - size: 'small' | 'large' (for compatibility with old props)
+ *
+ * This component only changes presentation. Time calculation is local here so it
+ * can replace simple timers easily.
+ */
+export default function CountdownTimer({ endTime, onComplete = () => {}, size = 'small' }) {
+  const parseEnd = (t) => {
+    if (!t) return Date.now();
+    if (typeof t === "number") return t;
+    if (typeof t === "string") return new Date(t).getTime();
+    if (t instanceof Date) return t.getTime();
+    return Date.now();
+  };
 
-  function calculateTimeLeft() {
-    const now = moment();
-    const end = moment(endTime);
-    const diff = end.diff(now);
-
-    if (diff <= 0) {
-      return { ended: true, days: 0, hours: 0, minutes: 0, seconds: 0 };
-    }
-
-    const duration = moment.duration(diff);
-    return {
-      ended: false,
-      days: Math.floor(duration.asDays()),
-      hours: duration.hours(),
-      minutes: duration.minutes(),
-      seconds: duration.seconds(),
-      totalSeconds: duration.asSeconds()
-    };
-  }
+  const endMs = parseEnd(endTime);
+  const [timeLeft, setTimeLeft] = useState(Math.max(0, endMs - Date.now()));
+  const prevDigits = useRef({ dd: "00", hh: "00", mm: "00", ss: "00" });
 
   useEffect(() => {
-    const timer = setInterval(() => {
-      setTimeLeft(calculateTimeLeft());
-    }, 1000);
-
+    const tick = () => {
+      const remain = Math.max(0, endMs - Date.now());
+      setTimeLeft(remain);
+      if (remain === 0) onComplete();
+    };
+    tick();
+    const timer = setInterval(tick, 250);
     return () => clearInterval(timer);
-  }, [endTime]);
+  }, [endMs, onComplete]);
 
-  if (timeLeft.ended) {
+  const toParts = (ms) => {
+    const total = Math.floor(ms / 1000);
+    const ss = total % 60;
+    const mm = Math.floor(total / 60) % 60;
+    const hh = Math.floor(total / 3600) % 24;
+    const dd = Math.floor(total / 86400);
+    const fmt = (n) => n.toString().padStart(2, "0");
+    return { dd: fmt(dd), hh: fmt(hh), mm: fmt(mm), ss: fmt(ss) };
+  };
+
+  const parts = toParts(timeLeft);
+
+  // Check if auction ended
+  if (timeLeft === 0) {
     return (
       <div style={{ 
-        color: '#ff4d4f', 
+        color: '#FF4D4D', 
         fontWeight: 'bold',
         display: 'flex',
         alignItems: 'center',
-        gap: '4px'
+        gap: '4px',
+        fontSize: size === 'large' ? '18px' : '14px'
       }}>
-        <FireOutlined />
-        <span>Auction Ended</span>
+        🔥 <span>Auction Ended</span>
       </div>
     );
   }
 
-  // Determine urgency level
-  const isUrgent = timeLeft.totalSeconds < 3600; // Less than 1 hour
-  const isCritical = timeLeft.totalSeconds < 300; // Less than 5 minutes
-
-  const urgencyColor = isCritical ? '#ff4d4f' : isUrgent ? '#faad14' : '#52c41a';
-
-  if (size === 'large') {
+  // For each digit group (dd, hh, mm, ss), compute animation classes if changed
+  const renderFlipGroup = (label, value) => {
+    const prev = prevDigits.current[label];
+    const changed = prev !== value;
+    if (changed) prevDigits.current[label] = value;
     return (
-      <div style={{
-        display: 'flex',
-        gap: '16px',
-        justifyContent: 'center',
-        padding: '16px',
-        background: 'linear-gradient(135deg, rgba(24, 144, 255, 0.1), rgba(82, 196, 160, 0.1))',
-        borderRadius: '12px',
-        border: `2px solid ${urgencyColor}20`,
-      }}>
-        {timeLeft.days > 0 && (
-          <TimeUnit value={timeLeft.days} label="Days" color={urgencyColor} animate={isCritical} />
-        )}
-        <TimeUnit value={timeLeft.hours} label="Hours" color={urgencyColor} animate={isCritical} />
-        <TimeUnit value={timeLeft.minutes} label="Minutes" color={urgencyColor} animate={isCritical} />
-        <TimeUnit value={timeLeft.seconds} label="Seconds" color={urgencyColor} animate={true} />
+      <div className="flip-group" aria-label={label}>
+        <div className={`flip-card ${changed ? "flip" : ""}`}>
+          <div className="card-face upper">{prev}</div>
+          <div className="card-face lower">{value}</div>
+          <div className="card-fold fold-up" />
+          <div className="card-fold fold-down" />
+        </div>
+        <div className="flip-label">{label.toUpperCase()}</div>
       </div>
     );
-  }
+  };
 
-  // Compact format for cards
   return (
-    <div style={{
-      display: 'flex',
-      alignItems: 'center',
-      gap: '6px',
-      color: urgencyColor,
-      fontWeight: '600',
-      animation: isCritical ? 'pulse 1.5s infinite' : 'none'
-    }}>
-      <ClockCircleOutlined style={{ fontSize: '16px' }} />
-      <span style={{ fontSize: '14px' }}>
-        {timeLeft.days > 0 && `${timeLeft.days}d `}
-        {String(timeLeft.hours).padStart(2, '0')}:
-        {String(timeLeft.minutes).padStart(2, '0')}:
-        {String(timeLeft.seconds).padStart(2, '0')}
-      </span>
+    <div className={`flip-clock ${size === 'large' ? 'flip-clock-large' : ''}`}>
+      {parts.dd !== '00' && renderFlipGroup("dd", parts.dd)}
+      {parts.dd !== '00' && <div className="divider">:</div>}
+      {renderFlipGroup("hh", parts.hh)}
+      <div className="divider">:</div>
+      {renderFlipGroup("mm", parts.mm)}
+      <div className="divider">:</div>
+      {renderFlipGroup("ss", parts.ss)}
     </div>
   );
-};
-
-const TimeUnit = ({ value, label, color, animate }) => (
-  <div style={{
-    textAlign: 'center',
-    minWidth: '60px',
-    animation: animate ? 'countdownPulse 1s infinite' : 'none'
-  }}>
-    <div style={{
-      fontSize: '28px',
-      fontWeight: 'bold',
-      color: color,
-      lineHeight: '1',
-      marginBottom: '4px',
-      fontFamily: 'monospace'
-    }}>
-      {String(value).padStart(2, '0')}
-    </div>
-    <div style={{
-      fontSize: '12px',
-      color: '#888',
-      textTransform: 'uppercase',
-      letterSpacing: '1px'
-    }}>
-      {label}
-    </div>
-  </div>
-);
-
-export default CountdownTimer;
+}
 
 

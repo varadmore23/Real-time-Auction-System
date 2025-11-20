@@ -1,6 +1,6 @@
 spring:
   application:
-    name: distributed-auction-system
+    name: real-time-auction-system
   
   datasource:
     url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:auctiondb}
@@ -59,3 +59,12 @@ logging:
     file: "%d{yyyy-MM-dd HH:mm:ss} [%thread] %-5level %logger{36} - %msg%n"
   file:
     name: logs/auction-system.log
+
+# Image analysis configuration
+image-analysis:
+  bing-api-key: ${BING_API_KEY:}
+  tineye-api-key: ${TINEYE_API_KEY:}
+
+# File upload configuration
+file:
+  upload-dir: ${FILE_UPLOAD_DIR:/app/uploads}

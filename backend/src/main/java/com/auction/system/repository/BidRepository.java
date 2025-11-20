@@ -8,6 +8,7 @@ import org.springframework.stereotype.Repository;
 
 import java.util.List;
 import java.util.UUID;
+import java.time.LocalDateTime;
 
 @Repository
 public interface BidRepository extends JpaRepository<Bid, UUID> {
@@ -17,6 +18,8 @@ public interface BidRepository extends JpaRepository<Bid, UUID> {
     List<Bid> findByBidderId(UUID bidderId);
     
     List<Bid> findByAuctionIdAndBidderId(UUID auctionId, UUID bidderId);
+    
+    List<Bid> findByAuctionIdAndBidderIdAndTimestampAfter(UUID auctionId, UUID bidderId, LocalDateTime timestamp);
     
     @Query("SELECT b FROM Bid b WHERE b.auctionId = :auctionId ORDER BY b.amount DESC")
     List<Bid> findHighestBidsForAuction(@Param("auctionId") UUID auctionId);

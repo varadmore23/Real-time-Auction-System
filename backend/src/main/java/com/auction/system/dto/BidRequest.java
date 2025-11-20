@@ -1,6 +1,7 @@
 package com.auction.system.dto;
 
 import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 
@@ -14,6 +15,7 @@ public class BidRequest {
     
     @NotNull(message = "Amount is required")
     @DecimalMin(value = "0.01", message = "Amount must be greater than 0")
+    @DecimalMax(value = "99999999.99", message = "Bid amount cannot exceed 99,999,999.99")
     private BigDecimal amount;
     
     public BidRequest() {}
