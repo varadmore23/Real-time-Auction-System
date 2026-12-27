@@ -3,7 +3,9 @@ package com.auction.system.service;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import com.auction.system.exception.ApiException;
 import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -12,12 +14,15 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
+import java.util.Set;
 import java.util.UUID;
 
 @Service
 public class FileStorageService {
 
     private static final Logger logger = LoggerFactory.getLogger(FileStorageService.class);
+
+    private static final Set<String> ALLOWED_EXTENSIONS = Set.of(".jpg", ".jpeg", ".png", ".gif", ".webp", ".pdf");
 
     private final Path fileStorageLocation;
 
@@ -34,7 +39,7 @@ public class FileStorageService {
 
     public String storeFile(MultipartFile file) {
         // Normalize file name
-        String originalFileName = StringUtils.cleanPath(file.getOriginalFilename());
+        String originalFileName = StringUtils.cleanPath(file.getOriginalFilename() == null ? "" : file.getOriginalFilename());
         
         try {
             // Check if the file's name contains invalid characters
@@ -47,6 +52,12 @@ public class FileStorageService {
             int dotIndex = originalFileName.lastIndexOf('.');
             if (dotIndex > 0) {
                 fileExtension = originalFileName.substring(dotIndex);
+            }
+
+            fileExtension = fileExtension.toLowerCase();
+            // Uploads are served from our own origin, so nothing a browser could run (html, svg) may get in
+            if (!ALLOWED_EXTENSIONS.contains(fileExtension)) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, "Use a JPG, PNG, GIF, WEBP or PDF file");
             }
 
             // Generate a unique file name
@@ -65,7 +76,7 @@ public class FileStorageService {
 
     public void deleteFile(String fileName) {
         try {
-            Path filePath = this.fileStorageLocation.resolve(fileName).normalize();
+            Path filePath = getFilePath(fileName);
             Files.deleteIfExists(filePath);
             logger.info("Deleted file: {}", fileName);
         } catch (IOException ex) {
@@ -74,7 +85,11 @@ public class FileStorageService {
     }
 
     public Path getFilePath(String fileName) {
-        return this.fileStorageLocation.resolve(fileName).normalize();
+        Path path = this.fileStorageLocation.resolve(fileName).normalize();
+        if (!path.startsWith(this.fileStorageLocation)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "Invalid file name");
+        }
+        return path;
     }
 }
 

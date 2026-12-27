@@ -1,6 +1,8 @@
 package com.auction.system.controller;
 
 import com.auction.system.service.FileStorageService;
+import com.auction.system.auth.AuthUser;
+import com.auction.system.exception.ApiException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -27,7 +29,7 @@ public class FileController {
     private FileStorageService fileStorageService;
 
     @PostMapping("/upload")
-    public ResponseEntity<Map<String, Object>> uploadFile(@RequestParam("file") MultipartFile file) {
+    public ResponseEntity<Map<String, Object>> uploadFile(AuthUser me, @RequestParam("file") MultipartFile file) {
         try {
             logger.info("Uploading file: {}", file.getOriginalFilename());
             
@@ -42,6 +44,8 @@ public class FileController {
             response.put("success", true);
 
             return ResponseEntity.ok(response);
+        } catch (ApiException e) {
+            throw e;
         } catch (Exception e) {
             logger.error("Failed to upload file", e);
             Map<String, Object> error = new HashMap<>();
@@ -85,7 +89,8 @@ public class FileController {
     }
 
     @DeleteMapping("/{fileName:.+}")
-    public ResponseEntity<Map<String, Object>> deleteFile(@PathVariable String fileName) {
+    public ResponseEntity<Map<String, Object>> deleteFile(AuthUser me, @PathVariable String fileName) {
+        me.requireAdmin();
         try {
             fileStorageService.deleteFile(fileName);
             

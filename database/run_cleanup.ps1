@@ -1,58 +1,14 @@
-# PowerShell script to run database cleanup
-# This script executes the cleanup_database.sql file
+# Runs cleanup_database.sql: deletes every account except the admin, and all auction data.
+Set-Location (Join-Path $PSScriptRoot "..")
 
-Write-Host "========================================" -ForegroundColor Cyan
-Write-Host "Database Cleanup Script" -ForegroundColor Cyan
-Write-Host "========================================" -ForegroundColor Cyan
-Write-Host ""
-
-# Check if Docker container is running
-$containerName = "auction-system-postgres-1"
-$containerStatus = docker ps --filter "name=$containerName" --format "{{.Status}}"
-
-if (-not $containerStatus) {
-    Write-Host "ERROR: PostgreSQL container '$containerName' is not running!" -ForegroundColor Red
-    Write-Host "Please start the containers with: docker-compose up -d" -ForegroundColor Yellow
+if (-not (docker compose ps -q postgres 2>$null)) {
+    Write-Host "PostgreSQL is not running. Start it with: docker compose up -d" -ForegroundColor Red
     exit 1
 }
 
-Write-Host "PostgreSQL container is running: $containerStatus" -ForegroundColor Green
-Write-Host ""
+Write-Host "This deletes all accounts except the admin, and all auctions, bids and messages." -ForegroundColor Yellow
+if ((Read-Host "Continue? (y/N)") -notmatch '^[Yy]$') { exit 0 }
 
-# Get the script directory
-$scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$sqlFile = Join-Path $scriptDir "cleanup_database.sql"
-
-if (-not (Test-Path $sqlFile)) {
-    Write-Host "ERROR: SQL file not found: $sqlFile" -ForegroundColor Red
-    exit 1
-}
-
-Write-Host "Executing cleanup script: $sqlFile" -ForegroundColor Yellow
-Write-Host ""
-Write-Host "WARNING: This will delete all non-admin users and all auction data!" -ForegroundColor Red
-Write-Host "Press Ctrl+C to cancel, or wait 5 seconds to continue..." -ForegroundColor Yellow
-Write-Host ""
-
-Start-Sleep -Seconds 5
-
-# Execute the SQL script
-Write-Host "Running cleanup..." -ForegroundColor Cyan
-Write-Host ""
-
-docker exec -i $containerName psql -U auctionuser -d auctiondb < $sqlFile
-
-if ($LASTEXITCODE -eq 0) {
-    Write-Host ""
-    Write-Host "========================================" -ForegroundColor Green
-    Write-Host "Cleanup completed successfully!" -ForegroundColor Green
-    Write-Host "========================================" -ForegroundColor Green
-} else {
-    Write-Host ""
-    Write-Host "========================================" -ForegroundColor Red
-    Write-Host "Cleanup failed! Check the error above." -ForegroundColor Red
-    Write-Host "========================================" -ForegroundColor Red
-    exit 1
-}
-
-
+Get-Content database/cleanup_database.sql -Raw | docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U auctionuser -d auctiondb
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+Write-Host "Done." -ForegroundColor Green

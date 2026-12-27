@@ -1,6 +1,16 @@
 spring:
   application:
     name: real-time-auction-system
+  main:
+    allow-circular-references: true
+  servlet:
+    multipart:
+      max-file-size: 10MB
+      max-request-size: 20MB
+  task:
+    scheduling:
+      pool:
+        size: 4
   
   datasource:
     url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:auctiondb}
@@ -9,6 +19,8 @@ spring:
     driver-class-name: org.postgresql.Driver
   
   jpa:
+    # Entities must not outlive a transaction, or a locked read could return a stale copy
+    open-in-view: false
     hibernate:
       ddl-auto: validate
     show-sql: false
@@ -17,15 +29,12 @@ spring:
         dialect: org.hibernate.dialect.PostgreSQLDialect
         format_sql: true
   
-  redis:
-    host: ${REDIS_HOST:localhost}
-    port: ${REDIS_PORT:6379}
-    timeout: 2000ms
-    lettuce:
-      pool:
-        max-active: 8
-        max-idle: 8
-        min-idle: 0
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      timeout: 2000ms
 
 server:
   port: ${SERVER_PORT:8081}
@@ -34,6 +43,10 @@ server:
 
 # Custom application properties
 app:
+  # The verified e-mail address that is given the "admin" account on first sign-in
+  admin:
+    email: ${ADMIN_EMAIL:}
+
   server:
     id: ${SERVER_ID:1}
     rmi:
@@ -52,8 +65,8 @@ app:
 
 logging:
   level:
-    com.auction.system: DEBUG
-    org.springframework.web.socket: DEBUG
+    com.auction.system: INFO
+    org.springframework.web.socket: INFO
   pattern:
     console: "%d{yyyy-MM-dd HH:mm:ss} - %msg%n"
     file: "%d{yyyy-MM-dd HH:mm:ss} [%thread] %-5level %logger{36} - %msg%n"

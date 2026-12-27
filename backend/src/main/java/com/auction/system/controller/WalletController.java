@@ -1,5 +1,6 @@
 package com.auction.system.controller;
 
+import com.auction.system.auth.AuthUser;
 import com.auction.system.dto.AddFundsRequest;
 import com.auction.system.dto.WalletResponse;
 import com.auction.system.dto.WalletTransactionResponse;
@@ -26,7 +27,8 @@ public class WalletController {
      * Get wallet balance for current user
      */
     @GetMapping("/balance/{userId}")
-    public ResponseEntity<WalletResponse> getBalance(@PathVariable UUID userId) {
+    public ResponseEntity<WalletResponse> getBalance(AuthUser me, @PathVariable UUID userId) {
+        me.requireSelfOrAdmin(userId.toString());
         try {
             WalletResponse wallet = walletService.getWalletBalance(userId);
             return ResponseEntity.ok(wallet);
@@ -39,21 +41,18 @@ public class WalletController {
      * Add funds to wallet
      */
     @PostMapping("/add-funds/{userId}")
-    public ResponseEntity<?> addFunds(@PathVariable UUID userId, @RequestBody AddFundsRequest request) {
-        try {
-            walletService.addFunds(userId, request.getAmount());
-            WalletResponse wallet = walletService.getWalletBalance(userId);
-            return ResponseEntity.ok(wallet);
-        } catch (Exception e) {
-            return ResponseEntity.badRequest().body(e.getMessage());
-        }
+    public ResponseEntity<?> addFunds(AuthUser me, @PathVariable UUID userId, @RequestBody AddFundsRequest request) {
+        me.requireSelfOrAdmin(userId.toString());
+        walletService.addFunds(userId, request.getAmount());
+        return ResponseEntity.ok(walletService.getWalletBalance(userId));
     }
     
     /**
      * Get user's transaction history
      */
     @GetMapping("/transactions/{userId}")
-    public ResponseEntity<List<WalletTransactionResponse>> getTransactions(@PathVariable UUID userId) {
+    public ResponseEntity<List<WalletTransactionResponse>> getTransactions(AuthUser me, @PathVariable UUID userId) {
+        me.requireSelfOrAdmin(userId.toString());
         try {
             List<WalletTransactionResponse> transactions = walletService.getUserTransactions(userId);
             return ResponseEntity.ok(transactions);
@@ -67,9 +66,11 @@ public class WalletController {
      */
     @GetMapping("/transactions/{userId}/paginated")
     public ResponseEntity<Page<WalletTransactionResponse>> getTransactionsPaginated(
+            AuthUser me,
             @PathVariable UUID userId,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {
+        me.requireSelfOrAdmin(userId.toString());
         try {
             Pageable pageable = PageRequest.of(page, size);
             Page<WalletTransactionResponse> transactions = walletService.getUserTransactionsPaginated(userId, pageable);

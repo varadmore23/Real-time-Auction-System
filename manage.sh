@@ -53,7 +53,7 @@ check_docker() {
 
 # Check if running
 check_running() {
-    docker-compose ps | grep -q "Up" 2>/dev/null
+    docker compose ps | grep -q "Up" 2>/dev/null
 }
 
 # Start the system
@@ -68,7 +68,7 @@ start_system() {
     fi
     
     print_step "Starting all services..."
-    docker-compose up -d
+    docker compose up -d
     
     print_step "Waiting for services to initialize (30 seconds)..."
     sleep 30
@@ -88,7 +88,7 @@ stop_system() {
     fi
     
     print_step "Stopping all services..."
-    docker-compose down
+    docker compose down
     
     print_success "System stopped successfully!"
 }
@@ -106,7 +106,7 @@ restart_system() {
 show_status() {
     print_header "📊 System Status"
     
-    docker-compose ps
+    docker compose ps
     
     echo ""
     show_access_urls
@@ -131,7 +131,7 @@ show_status() {
 show_access_urls() {
     print_info "Access URLs:"
     echo "  Frontend:           http://localhost"
-    echo "  API Docs:           http://localhost/api"
+    echo "  API Docs:           http://localhost/api/docs/endpoints"
     echo "  Health Check:       http://localhost/api/health"
     echo ""
 }
@@ -142,10 +142,10 @@ show_logs() {
     
     if [ -z "$service" ]; then
         print_header "📜 Following all logs (Ctrl+C to exit)"
-        docker-compose logs -f
+        docker compose logs -f
     else
         print_header "📜 Following logs for: $service"
-        docker-compose logs -f "$service"
+        docker compose logs -f "$service"
     fi
 }
 
@@ -155,27 +155,9 @@ build_system() {
     
     check_docker
     
-    # Build backend
-    print_step "Building backend JAR..."
-    cd backend
-    mvn clean install -DskipTests
-    cd ..
-    print_success "Backend built successfully"
-    
-    # Build frontend
-    print_step "Building React frontend..."
-    cd frontend
-    if [ ! -d "node_modules" ]; then
-        print_step "Installing frontend dependencies..."
-        npm install --legacy-peer-deps
-    fi
-    npm run build
-    cd ..
-    print_success "Frontend built successfully"
-    
     # Build Docker images
     print_step "Building Docker images..."
-    docker-compose build
+    docker compose build
     print_success "Docker images built successfully"
     
     print_success "Build completed!"
@@ -194,7 +176,7 @@ clean_system() {
     fi
     
     print_step "Stopping and removing containers..."
-    docker-compose down -v
+    docker compose down -v
     
     print_step "Removing build artifacts..."
     rm -rf backend/target
@@ -216,9 +198,12 @@ reset_database() {
         return 0
     fi
     
-    print_step "Restarting database..."
-    docker-compose restart postgres
-    sleep 10
+    print_step "Recreating the database..."
+    local volume
+    volume=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Name}}{{end}}{{end}}' "$(docker compose ps -aq postgres)")
+    docker compose down
+    docker volume rm "$volume"
+    docker compose up -d
     
     print_success "Database reset completed!"
 }
@@ -249,7 +234,7 @@ health_check() {
     
     # Check Database
     print_step "Checking PostgreSQL..."
-    if docker exec auction-system-postgres-1 pg_isready -U auction_user > /dev/null 2>&1; then
+    if docker compose exec -T postgres pg_isready -U auctionuser > /dev/null 2>&1; then
         print_success "PostgreSQL: OK"
     else
         print_error "PostgreSQL: FAILED"
@@ -258,7 +243,7 @@ health_check() {
     
     # Check Redis
     print_step "Checking Redis..."
-    if docker exec auction-system-redis-1 redis-cli ping > /dev/null 2>&1; then
+    if docker compose exec -T redis redis-cli ping > /dev/null 2>&1; then
         print_success "Redis: OK"
     else
         print_error "Redis: FAILED"
@@ -382,7 +367,7 @@ MAIN COMMANDS:
   logs [service]    Show logs (all or specific service)
   
 BUILD & SETUP:
-  build             Build backend, frontend, and Docker images
+  build             Build the Docker images
   clean             Remove all containers, volumes, and build artifacts
   
 MAINTENANCE:
@@ -409,7 +394,7 @@ SERVICES:
 
 ACCESS URLS:
   Frontend:         http://localhost
-  API Docs:         http://localhost/api
+  API Docs:         http://localhost/api/docs/endpoints
   Health Check:     http://localhost/api/health
 
 For more information, see README.md

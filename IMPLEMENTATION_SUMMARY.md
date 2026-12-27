@@ -1,3 +1,6 @@
+> This records how the wallet was first added in November 2025. File names, screens and scripts have changed since; for how it
+> works now, see [WALLET_SYSTEM.md](WALLET_SYSTEM.md).
+
 # 🎯 WALLET SYSTEM IMPLEMENTATION - SUMMARY
 
 ## ✅ ALL CHANGES COMPLETED SUCCESSFULLY

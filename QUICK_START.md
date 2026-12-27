@@ -1,66 +1,29 @@
-# 🚀 Quick Start Guide - Running the Auction System
+# Quick start
 
-## Step 1: Start Docker Desktop
-**IMPORTANT**: Make sure Docker Desktop is running!
-- Look for Docker icon in Windows system tray
-- If not running, start Docker Desktop from Start Menu
-- Wait until Docker Desktop shows "Running" status
+1. Start Docker, then copy the settings and put your own address in `ADMIN_EMAIL`:
 
-## Step 2: Build and Start the System
-Once Docker Desktop is running, execute these commands:
+   ```bash
+   cp .env.example .env
+   ```
 
-```powershell
-# Build all Docker images (this will take a few minutes the first time)
-docker-compose build
+2. Build and start. The first build takes a few minutes.
 
-# Start all services
-docker-compose up -d
+   ```bash
+   docker compose up -d --build
+   ```
 
-# Check status
-docker-compose ps
-```
+3. Open http://localhost. Register with the `ADMIN_EMAIL` address, confirm the email, and sign in: you are the admin.
 
-## Step 3: Wait for Services to Start
-The services need about 30-60 seconds to fully start. Check logs:
+4. Register a second account to sell and a third to bid, and give each some money under **Wallet**. Admins can't bid or
+   sell. Put up a lot with **Sell something**. If the picture check doesn't approve it by itself, approve it as the admin under
+   **Listings to review**.
 
-```powershell
-# View all logs
-docker-compose logs -f
+| | |
+|---|---|
+| Is it running? | `docker compose ps` or http://localhost/api/health |
+| Logs | `docker compose logs -f auction-server-1` |
+| Another port | set `HTTP_PORT` in `.env` |
+| Stop | `docker compose down` |
+| Stop and delete all data | `docker compose down -v` |
 
-# Or check specific service
-docker-compose logs -f auction-server-1
-```
-
-## Step 4: Access the Application
-- **Frontend**: http://localhost
-- **API Health**: http://localhost/api/auctions/status
-- **Admin Dashboard**: http://localhost/admin
-
-## Troubleshooting
-
-### If ports are already in use:
-- Check what's using port 80: `netstat -ano | findstr :80`
-- You can change ports in `docker-compose.yml`
-
-### If services fail to start:
-```powershell
-# Check logs
-docker-compose logs
-
-# Restart services
-docker-compose restart
-
-# Rebuild if needed
-docker-compose up -d --build
-```
-
-### Stop the system:
-```powershell
-docker-compose down
-```
-
-### Clean everything (including data):
-```powershell
-docker-compose down -v
-```
-
+No Docker at hand? [Demo mode](README.md#try-it-without-a-backend) needs only Node.

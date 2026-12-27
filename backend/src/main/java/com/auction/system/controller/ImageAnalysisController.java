@@ -1,6 +1,7 @@
 package com.auction.system.controller;
 
 import com.auction.system.service.ImageAnalysisService;
+import com.auction.system.auth.AuthUser;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -27,7 +28,8 @@ public class ImageAnalysisController {
      * POST /api/image-analysis/run
      */
     @PostMapping("/run")
-    public ResponseEntity<Map<String, Object>> runImageAnalysis(@RequestBody Map<String, String> request) {
+    public ResponseEntity<Map<String, Object>> runImageAnalysis(AuthUser me, @RequestBody Map<String, String> request) {
+        me.requireAdmin();
         try {
             String auctionIdStr = request.get("auctionId");
             if (auctionIdStr == null) {

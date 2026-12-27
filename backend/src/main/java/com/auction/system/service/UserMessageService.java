@@ -2,6 +2,8 @@ package com.auction.system.service;
 
 import com.auction.system.model.UserMessage;
 import com.auction.system.repository.UserMessageRepository;
+import com.auction.system.exception.ApiException;
+import org.springframework.http.HttpStatus;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -56,9 +58,10 @@ public class UserMessageService {
      * Mark message as read
      */
     @Transactional
-    public UserMessage markAsRead(UUID messageId) {
+    public UserMessage markAsRead(UUID messageId, UUID ownerId) {
         UserMessage message = messageRepository.findById(messageId)
-            .orElseThrow(() -> new RuntimeException("Message not found: " + messageId));
+            .filter(found -> found.getUserId().equals(ownerId))
+            .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Message not found"));
         message.setRead(true);
         message.setReadAt(LocalDateTime.now());
         return messageRepository.save(message);

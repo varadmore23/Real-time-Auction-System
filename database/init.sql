@@ -14,7 +14,7 @@ CREATE TABLE IF NOT EXISTS users (
     suspension_reason TEXT,
     banned_at TIMESTAMP,
     is_verified_seller BOOLEAN NOT NULL DEFAULT FALSE,
-    verification_status VARCHAR(20) DEFAULT 'pending',
+    verification_status VARCHAR(20),
     id_front_url TEXT,
     id_back_url TEXT,
     selfie_with_id_url TEXT,
@@ -102,6 +102,9 @@ CREATE TABLE IF NOT EXISTS replication_log (
 -- Indexes for performance
 CREATE INDEX IF NOT EXISTS idx_auctions_end_time ON auctions(end_time);
 CREATE INDEX IF NOT EXISTS idx_bids_auction_id ON bids(auction_id);
+CREATE INDEX IF NOT EXISTS idx_auctions_status_end_time ON auctions(status, end_time);
+CREATE INDEX IF NOT EXISTS idx_bids_auction_amount ON bids(auction_id, amount DESC);
+CREATE INDEX IF NOT EXISTS idx_bids_bidder_id ON bids(bidder_id);
 CREATE INDEX IF NOT EXISTS idx_bids_timestamp ON bids(timestamp);
 CREATE INDEX IF NOT EXISTS idx_transaction_log_transaction_id ON transaction_log(transaction_id);
 CREATE INDEX IF NOT EXISTS idx_replication_log_operation_id ON replication_log(operation_id);
@@ -186,53 +189,53 @@ CREATE TABLE IF NOT EXISTS failed_bids (
     auction_id UUID REFERENCES auctions(id) ON DELETE SET NULL,
     bidder_id UUID REFERENCES users(id) ON DELETE SET NULL,
     amount DECIMAL(10,2),
-    error_message TEXT,
-    error_type VARCHAR(50),
+    error_message TEXT NOT NULL,
+    error_type VARCHAR(255) NOT NULL,
     server_id INTEGER,
-    logical_timestamp INTEGER,
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL
+    timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
+    logical_timestamp INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS idx_failed_bids_auction_id ON failed_bids(auction_id);
 CREATE INDEX IF NOT EXISTS idx_failed_bids_bidder_id ON failed_bids(bidder_id);
-CREATE INDEX IF NOT EXISTS idx_failed_bids_created_at ON failed_bids(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_failed_bids_timestamp ON failed_bids(timestamp DESC);
 
 -- Bid alerts table
 CREATE TABLE IF NOT EXISTS bid_alerts (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     auction_id UUID REFERENCES auctions(id) ON DELETE CASCADE,
     bidder_id UUID REFERENCES users(id) ON DELETE CASCADE,
-    alert_type VARCHAR(50) NOT NULL,
-    severity VARCHAR(20) NOT NULL,
+    alert_type VARCHAR(255) NOT NULL,
+    severity VARCHAR(255) NOT NULL,
     message TEXT NOT NULL,
+    detected_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
     acknowledged BOOLEAN NOT NULL DEFAULT FALSE,
     acknowledged_at TIMESTAMP,
-    acknowledged_by_admin_id UUID REFERENCES users(id) ON DELETE SET NULL,
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL
+    acknowledged_by UUID REFERENCES users(id) ON DELETE SET NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_bid_alerts_auction_id ON bid_alerts(auction_id);
 CREATE INDEX IF NOT EXISTS idx_bid_alerts_bidder_id ON bid_alerts(bidder_id);
 CREATE INDEX IF NOT EXISTS idx_bid_alerts_acknowledged ON bid_alerts(acknowledged);
-CREATE INDEX IF NOT EXISTS idx_bid_alerts_created_at ON bid_alerts(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_bid_alerts_detected_at ON bid_alerts(detected_at DESC);
 
 -- Auction reports table
 CREATE TABLE IF NOT EXISTS auction_reports (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    auction_id UUID REFERENCES auctions(id) ON DELETE CASCADE,
-    reporter_id UUID REFERENCES users(id) ON DELETE SET NULL,
-    report_type VARCHAR(50) NOT NULL,
-    description TEXT NOT NULL,
+    auction_id UUID NOT NULL REFERENCES auctions(id) ON DELETE CASCADE,
+    reported_by_user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    seller_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    reason TEXT NOT NULL,
     evidence_url TEXT,
-    status VARCHAR(20) NOT NULL DEFAULT 'PENDING',
-    reviewed_by_admin_id UUID REFERENCES users(id) ON DELETE SET NULL,
-    reviewed_at TIMESTAMP,
+    status VARCHAR(20) NOT NULL DEFAULT 'pending',
     admin_notes TEXT,
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL
+    reviewed_by_admin_id UUID REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
+    reviewed_at TIMESTAMP
 );
 
 CREATE INDEX IF NOT EXISTS idx_auction_reports_auction_id ON auction_reports(auction_id);
-CREATE INDEX IF NOT EXISTS idx_auction_reports_reporter_id ON auction_reports(reporter_id);
+CREATE INDEX IF NOT EXISTS idx_auction_reports_reported_by ON auction_reports(reported_by_user_id);
 CREATE INDEX IF NOT EXISTS idx_auction_reports_status ON auction_reports(status);
 CREATE INDEX IF NOT EXISTS idx_auction_reports_created_at ON auction_reports(created_at DESC);
 
@@ -242,10 +245,8 @@ CREATE TABLE IF NOT EXISTS server_health_metrics (
     server_id INTEGER NOT NULL,
     cpu_usage DECIMAL(5,2),
     memory_usage DECIMAL(5,2),
+    network_latency DECIMAL(10,2),
     active_connections INTEGER,
-    request_count INTEGER,
-    error_count INTEGER,
-    response_time_avg DECIMAL(10,2),
     timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL
 );
 

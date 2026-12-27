@@ -1,5 +1,6 @@
 package com.auction.system.model;
 
+import org.hibernate.annotations.Formula;
 import jakarta.persistence.*;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -88,6 +89,16 @@ public class Auction {
     
     @Column(name = "image_validation_notes", columnDefinition = "TEXT")
     private String imageValidationNotes;
+    
+    // Read-only details every auction view needs, computed by the database
+    @Formula("(select count(*) from bids b where b.auction_id = id)")
+    private Integer bidCount;
+    
+    @Formula("(select u.username from users u where u.id = seller_id)")
+    private String sellerName;
+    
+    @Formula("(select u.is_verified_seller from users u where u.id = seller_id)")
+    private Boolean sellerVerified;
     
     // Constructors
     public Auction() {}
@@ -219,4 +230,10 @@ public class Auction {
                 ", endTime=" + endTime +
                 '}';
     }
+    
+    public Integer getBidCount() { return bidCount == null ? 0 : bidCount; }
+    
+    public String getSellerName() { return sellerName; }
+    
+    public Boolean getSellerVerified() { return Boolean.TRUE.equals(sellerVerified); }
 }

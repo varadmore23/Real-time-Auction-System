@@ -1,57 +1,16 @@
 #!/bin/bash
-# Bash script to run database cleanup
-# This script executes the cleanup_database.sql file
+# Runs cleanup_database.sql: deletes every account except the admin, and all auction data.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-echo "========================================"
-echo "Database Cleanup Script"
-echo "========================================"
-echo ""
-
-# Check if Docker container is running
-CONTAINER_NAME="auction-system-postgres-1"
-if ! docker ps --format "{{.Names}}" | grep -q "^${CONTAINER_NAME}$"; then
-    echo "ERROR: PostgreSQL container '$CONTAINER_NAME' is not running!"
-    echo "Please start the containers with: docker-compose up -d"
+if [ -z "$(docker compose ps -q postgres 2>/dev/null)" ]; then
+    echo "PostgreSQL is not running. Start it with: docker compose up -d" >&2
     exit 1
 fi
 
-echo "PostgreSQL container is running"
-echo ""
+echo "This deletes all accounts except the admin, and all auctions, bids and messages."
+read -r -p "Continue? (y/N): " confirm
+[[ $confirm =~ ^[Yy]$ ]] || exit 0
 
-# Get the script directory
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SQL_FILE="${SCRIPT_DIR}/cleanup_database.sql"
-
-if [ ! -f "$SQL_FILE" ]; then
-    echo "ERROR: SQL file not found: $SQL_FILE"
-    exit 1
-fi
-
-echo "Executing cleanup script: $SQL_FILE"
-echo ""
-echo "WARNING: This will delete all non-admin users and all auction data!"
-echo "Press Ctrl+C to cancel, or wait 5 seconds to continue..."
-echo ""
-
-sleep 5
-
-# Execute the SQL script
-echo "Running cleanup..."
-echo ""
-
-docker exec -i "$CONTAINER_NAME" psql -U auctionuser -d auctiondb < "$SQL_FILE"
-
-if [ $? -eq 0 ]; then
-    echo ""
-    echo "========================================"
-    echo "Cleanup completed successfully!"
-    echo "========================================"
-else
-    echo ""
-    echo "========================================"
-    echo "Cleanup failed! Check the error above."
-    echo "========================================"
-    exit 1
-fi
-
-
+docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U auctionuser -d auctiondb < database/cleanup_database.sql
+echo "Done."

@@ -50,7 +50,7 @@ chmod +x run_cleanup.sh
 ### Option 3: Direct SQL Execution
 
 ```bash
-docker exec -i auction-system-postgres-1 psql -U auctionuser -d auctiondb < database/cleanup_database.sql
+docker compose exec -T postgres psql -U auctionuser -d auctiondb < database/cleanup_database.sql
 ```
 
 ## Script Details
@@ -97,11 +97,11 @@ SELECT COUNT(*) FROM bids;
 
 ## Troubleshooting
 
-### Error: Container not found
+### PostgreSQL is not running
 
 **Solution**: Start Docker containers first:
 ```bash
-docker-compose up -d
+docker compose up -d
 ```
 
 ### Error: Permission denied

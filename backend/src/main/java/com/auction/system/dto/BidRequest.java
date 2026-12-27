@@ -2,7 +2,6 @@ package com.auction.system.dto;
 
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.DecimalMax;
-import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 
 import java.math.BigDecimal;
@@ -10,7 +9,7 @@ import java.util.UUID;
 
 public class BidRequest {
     
-    @NotBlank(message = "Bidder ID is required")
+    // Ignored: the bidder is the signed-in user. Still accepted from older clients.
     private String bidderId;
     
     @NotNull(message = "Amount is required")
