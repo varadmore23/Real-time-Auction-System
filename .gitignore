@@ -32,6 +32,7 @@ lerna-debug.log*
 
 # Frontend Build
 frontend/build/
+frontend/build-demo/
 frontend/.env.local
 frontend/.env.development.local
 frontend/.env.test.local
