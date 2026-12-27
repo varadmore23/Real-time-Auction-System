@@ -11,11 +11,11 @@ import java.util.Map;
  * Controller to provide API documentation and endpoints information
  */
 @RestController
-@RequestMapping("/api/docs")
+@RequestMapping("/api")
 @CrossOrigin(origins = "*")
 public class ApiDocumentationController {
     
-    @GetMapping("/endpoints")
+    @GetMapping("/docs/endpoints")
     public Map<String, Object> getApiEndpoints() {
         return Map.of(
             "userEndpoints", Map.of(
@@ -58,7 +58,7 @@ public class ApiDocumentationController {
         );
     }
     
-    @GetMapping("/system-info")
+    @GetMapping("/docs/system-info")
     public Map<String, Object> getSystemInfo() {
         return Map.of(
             "systemName", "Real-Time Auction System",
@@ -82,5 +82,11 @@ public class ApiDocumentationController {
             },
             "frontend", "http://localhost"
         );
+    }
+    
+    /** For load balancers and scripts: this node is up and answering. */
+    @GetMapping("/health")
+    public Map<String, Object> health() {
+        return Map.of("status", "UP");
     }
 }

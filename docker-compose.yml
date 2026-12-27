@@ -1,38 +1,77 @@
-version: '3.8'
+x-auction-server: &auction-server
+  build: ./backend
+  restart: unless-stopped
+  volumes:
+    - uploads_data:/app/uploads
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+  networks:
+    - auction-network
 
+x-auction-environment: &auction-environment
+  SPRING_PROFILES_ACTIVE: docker
+  DB_HOST: postgres
+  DB_PORT: 5432
+  DB_NAME: auctiondb
+  DB_USER: auctionuser
+  DB_PASSWORD: ${DB_PASSWORD:-auctionpass}
+  REDIS_HOST: redis
+  REDIS_PORT: 6379
+  FILE_UPLOAD_DIR: /app/uploads
+  # Whoever signs in with this verified address becomes the admin
+  ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+  BING_API_KEY: ${BING_API_KEY:-}
+  TINEYE_API_KEY: ${TINEYE_API_KEY:-}
+
+# Only nginx is reachable from other machines. The database is published on localhost for
+# debugging; RMI, Redis and the individual nodes stay inside the network.
 services:
   postgres:
     image: postgres:15
+    restart: unless-stopped
     environment:
       POSTGRES_DB: auctiondb
       POSTGRES_USER: auctionuser
-      POSTGRES_PASSWORD: auctionpass
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-auctionpass}
     ports:
-      - "5433:5432"
+      - "127.0.0.1:5433:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
-      - ./database/init.sql:/docker-entrypoint-initdb.d/init.sql
+      - ./database/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U auctionuser -d auctiondb"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
     networks:
       - auction-network
 
   redis:
     image: redis:7-alpine
-    ports:
-      - "6379:6379"
+    restart: unless-stopped
     command: redis-server --appendonly yes
     volumes:
       - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
     networks:
       - auction-network
 
   nginx:
-    image: nginx:alpine
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend
+    restart: unless-stopped
     ports:
-      - "80:80"
+      - "${HTTP_PORT:-80}:80"
     volumes:
-      - ./nginx/nginx.conf:/etc/nginx/nginx.conf
-      - ./frontend/build:/usr/share/nginx/html
-      - uploads_data:/app/uploads
+      - uploads_data:/app/uploads:ro
     depends_on:
       - auction-server-1
       - auction-server-2
@@ -41,88 +80,34 @@ services:
       - auction-network
 
   auction-server-1:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
+    <<: *auction-server
+    hostname: auction-server-1
     environment:
-      SPRING_PROFILES_ACTIVE: docker
+      <<: *auction-environment
       SERVER_ID: 1
       SERVER_PORT: 8081
       RMI_PORT: 1101
-      DB_HOST: postgres
-      DB_PORT: 5432
-      DB_NAME: auctiondb
-      DB_USER: auctionuser
-      DB_PASSWORD: auctionpass
-      REDIS_HOST: redis
-      REDIS_PORT: 6379
       PEER_SERVERS: "auction-server-2:1102,auction-server-3:1103"
-    ports:
-      - "8081:8081"
-      - "1101:1101"
-    volumes:
-      - uploads_data:/app/uploads
-    depends_on:
-      - postgres
-      - redis
-    networks:
-      - auction-network
 
   auction-server-2:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
+    <<: *auction-server
+    hostname: auction-server-2
     environment:
-      SPRING_PROFILES_ACTIVE: docker
+      <<: *auction-environment
       SERVER_ID: 2
       SERVER_PORT: 8082
       RMI_PORT: 1102
-      DB_HOST: postgres
-      DB_PORT: 5432
-      DB_NAME: auctiondb
-      DB_USER: auctionuser
-      DB_PASSWORD: auctionpass
-      REDIS_HOST: redis
-      REDIS_PORT: 6379
       PEER_SERVERS: "auction-server-1:1101,auction-server-3:1103"
-    ports:
-      - "8082:8082"
-      - "1102:1102"
-    volumes:
-      - uploads_data:/app/uploads
-    depends_on:
-      - postgres
-      - redis
-    networks:
-      - auction-network
 
   auction-server-3:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
+    <<: *auction-server
+    hostname: auction-server-3
     environment:
-      SPRING_PROFILES_ACTIVE: docker
+      <<: *auction-environment
       SERVER_ID: 3
       SERVER_PORT: 8083
       RMI_PORT: 1103
-      DB_HOST: postgres
-      DB_PORT: 5432
-      DB_NAME: auctiondb
-      DB_USER: auctionuser
-      DB_PASSWORD: auctionpass
-      REDIS_HOST: redis
-      REDIS_PORT: 6379
       PEER_SERVERS: "auction-server-1:1101,auction-server-2:1102"
-    ports:
-      - "8083:8083"
-      - "1103:1103"
-    volumes:
-      - uploads_data:/app/uploads
-    depends_on:
-      - postgres
-      - redis
-    networks:
-      - auction-network
 
 volumes:
   postgres_data:
