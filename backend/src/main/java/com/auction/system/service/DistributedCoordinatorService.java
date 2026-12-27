@@ -51,6 +51,10 @@ public class DistributedCoordinatorService extends UnicastRemoteObject implement
     @Autowired
     private AuctionService auctionService;
     
+    @Autowired
+    @org.springframework.context.annotation.Lazy
+    private com.auction.system.websocket.AuctionWebSocketHandler webSocketHandler;
+    
     private Registry registry;
     private Map<Integer, CoordinatorService> peerServices = new ConcurrentHashMap<>();
     private final AtomicInteger logicalClock = new AtomicInteger(0);
@@ -278,35 +282,14 @@ public class DistributedCoordinatorService extends UnicastRemoteObject implement
     @Override
     public BidResponse processBid(BidRequest request) throws RemoteException {
         int timestamp = lamportClockService.incrementAndGet();
-        logger.info("Processing bid request: auctionId={}, amount={}, timestamp={}", 
-                   request.getAuctionId(), request.getAmount(), timestamp);
-        
         try {
-            // Use Two-Phase Commit for bid processing
-            String transactionId = UUID.randomUUID().toString();
-            List<Operation> operations = Arrays.asList(
-                new Operation("INSERT", "bids", request.getAuctionId(), 
-                             Map.of("auctionId", request.getAuctionId(),
-                                   "bidderId", request.getBidderId(),
-                                   "amount", request.getAmount(),
-                                   "timestamp", new Date(),
-                                   "logicalTimestamp", timestamp,
-                                   "serverId", serverId))
-            );
-            
-            boolean prepared = twoPhaseCommitService.executeTransaction(transactionId, operations);
-            
-            if (prepared) {
-                // Notify WebSocket clients
-                notifyBidUpdate(request, timestamp);
-                return new BidResponse(true, "Bid processed successfully", timestamp);
-            } else {
-                return new BidResponse(false, "Failed to process bid", timestamp);
-            }
-            
+            // Same path as every other bid, so a peer cannot skip the auction rules
+            auctionService.placeBid(request.getAuctionId(), request.getBidderId(),
+                    java.math.BigDecimal.valueOf(request.getAmount()), timestamp);
+            return new BidResponse(true, "Bid processed successfully", timestamp);
         } catch (Exception e) {
-            logger.error("Error processing bid", e);
-            return new BidResponse(false, "Error processing bid: " + e.getMessage(), timestamp);
+            logger.warn("Bid from peer refused: {}", e.getMessage());
+            return new BidResponse(false, e.getMessage(), timestamp);
         }
     }
     
@@ -372,9 +355,13 @@ public class DistributedCoordinatorService extends UnicastRemoteObject implement
             final int totalHigherServers = higherIdServers.size();
             
             for (int higherId : higherIdServers) {
+                CoordinatorService higherServer = peerServices.get(higherId);
+                if (higherServer == null) {
+                    continue; // dropped out since the list was built
+                }
                 try {
                     logger.info("Sending election message from server {} to server {}", serverId, higherId);
-                    peerServices.get(higherId).handleElectionMessage(serverId, initiatorId);
+                    higherServer.handleElectionMessage(serverId, initiatorId);
                     responseCount.incrementAndGet();
                 } catch (RemoteException e) {
                     logger.warn("Failed to send election message to server {}: {}", higherId, e.getMessage());
@@ -395,8 +382,10 @@ public class DistributedCoordinatorService extends UnicastRemoteObject implement
                         } else {
                             logger.info("Server {} received {} responses from higher servers, waiting for coordinator announcement", 
                                        serverId, responseCount.get());
-                            // Higher servers will initiate their own election - wait for coordinator announcement
-                            // Don't reset election flag yet - wait for coordinator message
+                            // A higher server took over the election. If its announcement never arrives,
+                            // clear the flag so the next health check can start a new election.
+                            Thread.sleep(5000);
+                            electionInProgress = false;
                         }
                     }
                 } catch (InterruptedException e) {
@@ -489,8 +478,8 @@ public class DistributedCoordinatorService extends UnicastRemoteObject implement
             try {
                 peerServices.get(nextServerId).handleRingToken(token);
             } catch (RemoteException e) {
-                logger.warn("Failed to pass ring token to server {}", nextServerId);
-                // Try next server
+                logger.warn("Failed to pass ring token to server {}, skipping it", nextServerId);
+                peerServices.remove(nextServerId);
                 passRingToken(token);
             }
         }
@@ -519,6 +508,8 @@ public class DistributedCoordinatorService extends UnicastRemoteObject implement
     
     private void announceCoordinator(int coordinatorId) {
         logger.info("Announcing coordinator: {}", coordinatorId);
+        this.coordinatorId = coordinatorId;
+        this.isCoordinator = coordinatorId == serverId;
         
         for (Map.Entry<Integer, CoordinatorService> entry : peerServices.entrySet()) {
             try {
@@ -537,7 +528,7 @@ public class DistributedCoordinatorService extends UnicastRemoteObject implement
             
             // Store in Redis for immediate consistency
             String redisKey = "replication:" + request.getOperationId();
-            redisTemplate.opsForValue().set(redisKey, request);
+            redisTemplate.opsForValue().set(redisKey, request, java.time.Duration.ofHours(1));
             
             logger.info("Replicated operation {} from server {}", 
                        request.getOperationId(), request.getLogicalTimestamp());
@@ -556,7 +547,7 @@ public class DistributedCoordinatorService extends UnicastRemoteObject implement
         return new ServerStatus(
             serverId,
             isCoordinator,
-            logicalClock.get(),
+            lamportClockService.getCurrentTime(),
             true, // isHealthy
             uptime,
             activeConnections
@@ -564,8 +555,7 @@ public class DistributedCoordinatorService extends UnicastRemoteObject implement
     }
     
     private int getActiveConnections() {
-        // Implementation would track active WebSocket connections
-        return 0; // Placeholder
+        return webSocketHandler.getActiveConnections();
     }
     
     public Map<Integer, CoordinatorService> getPeerServices() {
@@ -593,17 +583,11 @@ public class DistributedCoordinatorService extends UnicastRemoteObject implement
     }
     
     public int getLogicalClock() {
-        return logicalClock.get();
+        return lamportClockService.getCurrentTime();
     }
     
     public boolean isElectionInProgress() {
         return electionInProgress;
-    }
-    
-    private void notifyBidUpdate(BidRequest request, int timestamp) {
-        // Implementation would notify WebSocket clients
-        logger.info("Notifying bid update: auctionId={}, amount={}, timestamp={}", 
-                   request.getAuctionId(), request.getAmount(), timestamp);
     }
     
     // Scheduled tasks

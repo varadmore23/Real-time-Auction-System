@@ -9,9 +9,12 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.scheduling.annotation.Async;
+import com.auction.system.exception.ApiException;
+import com.auction.system.exception.InsufficientFundsException;
+import com.auction.system.realtime.RealtimeBroadcaster;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 import java.io.InputStream;
 import java.net.HttpURLConnection;
@@ -40,7 +43,11 @@ public class ImageAnalysisService {
     private UserManagementService userManagementService;
 
     @Autowired
-    private RedisNotificationService notificationService;
+    @Lazy
+    private AuctionService auctionService;
+
+    @Autowired
+    private RealtimeBroadcaster broadcaster;
     
     @Autowired
     private com.auction.system.service.UserMessageService userMessageService;
@@ -54,6 +61,8 @@ public class ImageAnalysisService {
     @Value("${file.upload-dir:./uploads}")
     private String uploadDir;
 
+    private static final int MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     /**
@@ -61,117 +70,89 @@ public class ImageAnalysisService {
      * This is called automatically when an auction is created
      */
     @Async
-    @Transactional
     public CompletableFuture<Map<String, Object>> analyzeAuctionImage(UUID auctionId) {
-        logger.info("Starting image analysis for auction: {}", auctionId);
-        
         Auction auction = auctionRepository.findById(auctionId).orElse(null);
-        if (auction == null || auction.getImageUrl() == null) {
-            logger.warn("Auction {} not found or has no image", auctionId);
-            return CompletableFuture.completedFuture(createErrorResult("Auction not found or has no image"));
+        if (auction == null) {
+            logger.warn("Auction {} not found, skipping image analysis", auctionId);
+            return CompletableFuture.completedFuture(createErrorResult("Auction not found"));
+        }
+        if (auction.getImageUrl() == null || auction.getImageUrl().isBlank()) {
+            logger.info("Auction {} has no image, leaving it for an admin to review", auctionId);
+            return CompletableFuture.completedFuture(createErrorResult("Auction has no image"));
         }
 
         try {
-            String imageUrl = auction.getImageUrl();
-            // Convert relative URL to absolute if needed
-            if (imageUrl.startsWith("/")) {
-                imageUrl = "http://localhost" + imageUrl;
+            // Slow network work first, outside any transaction
+            Map<String, Object> analysis = performReverseImageSearch(auction.getImageUrl(), auction);
+            int score = calculateFraudRiskScore(analysis);
+            String matches = objectMapper.writeValueAsString(analysis.get("matches"));
+            String decision = applyRiskBasedAction(auction, score);
+            logger.info("Image analysis for auction {}: score={}, decision={}", auctionId, score, decision);
+
+            Auction updated = auctionService.modify(auctionId, a -> {
+                a.setFraudRiskScore(score);
+                a.setReverseMatches(matches);
+                a.setIsStockImage((Boolean) analysis.getOrDefault("isStockImage", false));
+                a.setIsDuplicate((Boolean) analysis.getOrDefault("isDuplicate", false));
+                // An admin may have decided while the search was running; their decision stands
+                if ("rejected".equals(decision) && "PENDING".equals(a.getStatus())) {
+                    a.setImageValidationStatus("rejected");
+                    a.setImageValidationNotes("Rejected automatically: fraud risk " + score + "/100");
+                    a.setValidatedAt(LocalDateTime.now());
+                    a.setStatus("INACTIVE");
+                }
+            });
+
+            if ("INACTIVE".equals(updated.getStatus()) && "rejected".equals(decision)) {
+                suspendSeller(updated.getSellerId(), 12);
+                tellSeller(updated, "IMAGE_REJECTED", "Image rejected",
+                        "The image for \"" + updated.getTitle() + "\" was rejected as a likely copy. "
+                                + "Your account is suspended for 12 hours.", "REJECTED");
+            } else if ("approved".equals(decision) && "PENDING".equals(updated.getStatus())) {
+                goLive(updated);
             }
-
-            // Perform reverse image search
-            Map<String, Object> analysisResult = performReverseImageSearch(imageUrl);
-
-            // Calculate fraud risk score
-            int fraudRiskScore = calculateFraudRiskScore(analysisResult);
-            
-            logger.info("Image analysis result for auction {}: matches={}, isStockImage={}, isDuplicate={}, riskScore={}", 
-                       auctionId, 
-                       ((List<?>) analysisResult.getOrDefault("matches", new ArrayList<>())).size(),
-                       analysisResult.getOrDefault("isStockImage", false),
-                       analysisResult.getOrDefault("isDuplicate", false),
-                       fraudRiskScore);
-
-            // Update auction with analysis results
-            auction.setFraudRiskScore(fraudRiskScore);
-            auction.setReverseMatches(objectMapper.writeValueAsString(analysisResult.get("matches")));
-            auction.setIsStockImage((Boolean) analysisResult.getOrDefault("isStockImage", false));
-            auction.setIsDuplicate((Boolean) analysisResult.getOrDefault("isDuplicate", false));
-
-            // Apply risk-based auto-action
-            String validationStatus = applyRiskBasedAction(auction, fraudRiskScore);
-            auction.setImageValidationStatus(validationStatus);
-
-            if ("rejected".equals(validationStatus)) {
-                auction.setValidatedAt(LocalDateTime.now());
-                // Suspend seller for 12 hours
-                suspendSeller(auction.getSellerId(), 12);
-                // Create user message for auto-rejection
-                try {
-                    userMessageService.createMessage(
-                        auction.getSellerId(),
-                        null, // adminId (auto-rejection)
-                        null, // reportId
-                        auction.getId(),
-                        "IMAGE_REJECTED",
-                        "Image Verification Rejected",
-                        "Your image was rejected. Your account is suspended for 12 hours.",
-                        "REJECTED"
-                    );
-                } catch (Exception e) {
-                    logger.warn("Failed to create user message for auto-rejection", e);
-                }
-                // Notify seller
-                notifySeller(auction.getSellerId(), "Your auction image was rejected due to fraud risk. Please upload a new image.");
-            } else if ("approved".equals(validationStatus)) {
-                auction.setValidatedAt(LocalDateTime.now());
-                // Create user message for auto-approval
-                try {
-                    userMessageService.createMessage(
-                        auction.getSellerId(),
-                        null, // adminId (auto-approval)
-                        null, // reportId
-                        auction.getId(),
-                        "IMAGE_APPROVED",
-                        "Image Verification Approved",
-                        "Your auction image was approved and is now active.",
-                        "ACCEPTED"
-                    );
-                } catch (Exception e) {
-                    logger.warn("Failed to create user message for auto-approval", e);
-                }
-                // If auction status is not ACTIVE yet, make it ACTIVE
-                if (!"ACTIVE".equals(auction.getStatus())) {
-                    auction.setStatus("ACTIVE");
-                }
-            }
-
-            auctionRepository.save(auction);
 
             Map<String, Object> result = new HashMap<>();
             result.put("success", true);
             result.put("auctionId", auctionId.toString());
-            result.put("fraudRiskScore", fraudRiskScore);
-            result.put("validationStatus", validationStatus);
-            result.put("analysisResult", analysisResult);
-
-            logger.info("Image analysis completed for auction {}: score={}, status={}", 
-                       auctionId, fraudRiskScore, validationStatus);
-            
+            result.put("fraudRiskScore", score);
+            result.put("validationStatus", decision);
+            result.put("analysisResult", analysis);
             return CompletableFuture.completedFuture(result);
-
         } catch (Exception e) {
+            // The auction is still pending, so an admin will see it
             logger.error("Failed to analyze image for auction: {}", auctionId, e);
-            // Set status to pending on error so admin can review manually
-            auction.setImageValidationStatus("pending");
-            auctionRepository.save(auction);
             return CompletableFuture.completedFuture(createErrorResult(e.getMessage()));
         }
+    }
+
+    /** Publish a low-risk auction. The listing fee is due here just as with a manual approval. */
+    private void goLive(Auction auction) {
+        try {
+            auctionService.approveListing(auction.getId(), null, null);
+        } catch (InsufficientFundsException e) {
+            tellSeller(auction, "LISTING_FEE_DUE", "Add funds to publish your auction",
+                    "\"" + auction.getTitle() + "\" passed the image check, but your wallet does not cover the listing fee. "
+                            + "Add funds and an admin will publish it.", "PENDING");
+        } catch (ApiException e) {
+            logger.warn("Auction {} stays pending: {}", auction.getId(), e.getMessage());
+        }
+    }
+
+    private void tellSeller(Auction auction, String type, String subject, String content, String status) {
+        try {
+            userMessageService.createMessage(auction.getSellerId(), null, null, auction.getId(), type, subject, content, status);
+        } catch (Exception e) {
+            logger.warn("Could not leave message for seller {}: {}", auction.getSellerId(), e.getMessage());
+        }
+        broadcaster.toUser(auction.getSellerId(), Map.of(
+                "type", type, "auctionId", auction.getId().toString(), "message", subject));
     }
 
     /**
      * Perform reverse image search using available APIs
      */
-    private Map<String, Object> performReverseImageSearch(String imageUrl) {
+    private Map<String, Object> performReverseImageSearch(String imageUrl, Auction subject) {
         Map<String, Object> result = new HashMap<>();
         List<Map<String, Object>> matches = new ArrayList<>();
         boolean isStockImage = false;
@@ -200,30 +181,13 @@ public class ImageAnalysisService {
             // Fallback: Use image hash comparison against existing auctions
             if (matches.isEmpty()) {
                 logger.info("No API results, using image hash comparison against existing auctions");
-                Map<String, Object> hashComparisonResults = compareImageHash(imageUrl);
+                Map<String, Object> hashComparisonResults = compareImageHash(imageUrl, subject);
                 matches = (List<Map<String, Object>>) hashComparisonResults.get("matches");
                 // Override flags if detected from URL (keep domain detection)
                 isStockImage = isStockImage || (Boolean) hashComparisonResults.getOrDefault("isStockImage", false);
                 isDuplicate = isDuplicate || (Boolean) hashComparisonResults.getOrDefault("isDuplicate", false);
             }
             
-            // ALWAYS use simulation to ensure matches are generated
-            // This ensures risk scores are calculated even without API keys
-            logger.info("Generating simulated results - Stock: {}, Duplicate: {}, Existing Matches: {}", 
-                       isStockImage, isDuplicate, matches.size());
-            Map<String, Object> simulatedResults = simulateSearchResults(imageUrl, isStockImage, isDuplicate);
-            List<Map<String, Object>> simulatedMatches = (List<Map<String, Object>>) simulatedResults.get("matches");
-            // Merge matches (don't replace, add to existing)
-            matches.addAll(simulatedMatches);
-            // Ensure flags are set
-            isStockImage = isStockImage || (Boolean) simulatedResults.getOrDefault("isStockImage", false);
-            isDuplicate = isDuplicate || (Boolean) simulatedResults.getOrDefault("isDuplicate", false);
-            logger.info("After simulation - Total matches: {}, Stock: {}, Duplicate: {}", 
-                       matches.size(), isStockImage, isDuplicate);
-            
-            logger.info("Final reverse image search result - URL: {}, Matches: {}, Stock: {}, Duplicate: {}", 
-                       imageUrl, matches.size(), isStockImage, isDuplicate);
-
             result.put("matches", matches);
             result.put("isStockImage", isStockImage);
             result.put("isDuplicate", isDuplicate);
@@ -447,60 +411,6 @@ public class ImageAnalysisService {
     }
 
     /**
-     * Simulate search results for testing (when APIs are not configured)
-     * Returns matches and detection flags
-     */
-    private Map<String, Object> simulateSearchResults(String imageUrl, boolean isStockImage, boolean isDuplicate) {
-        Map<String, Object> result = new HashMap<>();
-        List<Map<String, Object>> matches = new ArrayList<>();
-        
-        // Simulate: Generate results based on image URL hash and detection flags
-        int hash = imageUrl.hashCode();
-        Random random = new Random(Math.abs(hash));
-        
-        int matchCount;
-        double baseSimilarity;
-        
-        // Stock photos and duplicates should have more matches and higher similarity
-        if (isStockImage || isDuplicate) {
-            // Stock photos: 8-15 matches with high similarity
-            matchCount = 8 + random.nextInt(8); // 8-15 matches
-            baseSimilarity = 0.75 + (random.nextDouble() * 0.2); // 0.75-0.95
-            logger.info("Simulating stock/duplicate image: {} matches, similarity ~{}", matchCount, baseSimilarity);
-        } else {
-            // Regular images: ALWAYS generate at least 1-3 matches to ensure non-zero score
-            matchCount = 1 + random.nextInt(3); // 1-3 matches (changed from 0-4 to ensure matches)
-            baseSimilarity = 0.3 + (random.nextDouble() * 0.4); // 0.3-0.7
-            logger.info("Simulating regular image: {} matches, similarity ~{}", matchCount, baseSimilarity);
-        }
-        
-        for (int i = 0; i < matchCount; i++) {
-            Map<String, Object> match = new HashMap<>();
-            match.put("source", random.nextBoolean() ? "google" : "bing");
-            
-            // For stock photos, simulate matches from stock sites
-            if (isStockImage) {
-                String[] stockSites = {"unsplash.com", "pexels.com", "pixabay.com", "shutterstock.com"};
-                match.put("url", "https://" + stockSites[random.nextInt(stockSites.length)] + "/image-" + i + ".jpg");
-            } else {
-                match.put("url", "https://example.com/match-" + i + ".jpg");
-            }
-            
-            // Use 0-1 scale for similarity with some variation
-            double similarity = Math.min(1.0, baseSimilarity + (random.nextDouble() * 0.1 - 0.05));
-            match.put("similarity", similarity);
-            match.put("title", isStockImage ? "Stock Photo Match " + i : "Similar Image " + i);
-            matches.add(match);
-        }
-        
-        result.put("matches", matches);
-        result.put("isStockImage", isStockImage);
-        result.put("isDuplicate", isDuplicate);
-        
-        return result;
-    }
-
-    /**
      * Calculate fraud risk score based on analysis results
      * Risk score is 0-100, but similarity in matches is 0-1 scale
      */
@@ -600,23 +510,6 @@ public class ImageAnalysisService {
     }
 
     /**
-     * Notify seller about image rejection
-     */
-    public void notifySeller(UUID sellerId, String message) {
-        try {
-            // Use existing notification system
-            Map<String, Object> notificationData = new HashMap<>();
-            notificationData.put("type", "IMAGE_REJECTED");
-            notificationData.put("message", message);
-            notificationData.put("timestamp", LocalDateTime.now().toString());
-            notificationService.publishUserNotification(sellerId.toString(), notificationData);
-            logger.info("Notified seller {} about image rejection", sellerId);
-        } catch (Exception e) {
-            logger.error("Failed to notify seller: {}", sellerId, e);
-        }
-    }
-
-    /**
      * Create error result map
      */
     private Map<String, Object> createErrorResult(String error) {
@@ -647,29 +540,27 @@ public class ImageAnalysisService {
      */
     private byte[] downloadImage(String imageUrl) {
         try {
-            URL url;
-            // Handle relative URLs
-            if (imageUrl.startsWith("/")) {
-                // Local file path
-                Path filePath = Paths.get(uploadDir).resolve(imageUrl.replace("/uploads/", ""));
-                if (Files.exists(filePath)) {
-                    return Files.readAllBytes(filePath);
-                }
-                // Try as HTTP URL
-                url = new URL("http://localhost" + imageUrl);
-            } else {
-                url = new URL(imageUrl);
+            if (imageUrl.startsWith("/uploads/")) {
+                Path root = Paths.get(uploadDir).toAbsolutePath().normalize();
+                Path file = root.resolve(imageUrl.substring("/uploads/".length())).normalize();
+                return file.startsWith(root) && Files.exists(file) ? Files.readAllBytes(file) : null;
+            }
+            URL url = new URL(imageUrl);
+            if (!isPublicWebAddress(url)) {
+                logger.warn("Refusing to fetch image from non-public address: {}", url.getHost());
+                return null;
             }
             
             HttpURLConnection connection = (HttpURLConnection) url.openConnection();
             connection.setRequestMethod("GET");
             connection.setConnectTimeout(5000);
             connection.setReadTimeout(10000);
+            connection.setInstanceFollowRedirects(false); // a redirect could point back inside the network
             connection.setRequestProperty("User-Agent", "Mozilla/5.0");
             
             if (connection.getResponseCode() == 200) {
                 try (InputStream inputStream = connection.getInputStream()) {
-                    return inputStream.readAllBytes();
+                    return inputStream.readNBytes(MAX_IMAGE_BYTES);
                 }
             } else {
                 logger.warn("Failed to download image, response code: {}", connection.getResponseCode());
@@ -679,6 +570,21 @@ public class ImageAnalysisService {
             logger.warn("Error downloading image from {}: {}", imageUrl, e.getMessage());
             return null;
         }
+    }
+    
+    /** Image URLs come from users, so they must not be able to reach services on our own network. */
+    private boolean isPublicWebAddress(URL url) throws java.net.UnknownHostException {
+        if (!"http".equals(url.getProtocol()) && !"https".equals(url.getProtocol())) {
+            return false;
+        }
+        for (java.net.InetAddress address : java.net.InetAddress.getAllByName(url.getHost())) {
+            if (address.isLoopbackAddress() || address.isSiteLocalAddress()
+                    || address.isLinkLocalAddress() || address.isAnyLocalAddress()
+                    || (address instanceof java.net.Inet6Address && (address.getAddress()[0] & 0xfe) == 0xfc)) {
+                return false;
+            }
+        }
+        return true;
     }
     
     /**
@@ -707,7 +613,7 @@ public class ImageAnalysisService {
      * Compare image hash against existing auction images
      * This detects duplicate images within our own system
      */
-    private Map<String, Object> compareImageHash(String imageUrl) {
+    private Map<String, Object> compareImageHash(String imageUrl, Auction subject) {
         Map<String, Object> result = new HashMap<>();
         List<Map<String, Object>> matches = new ArrayList<>();
         
@@ -738,8 +644,8 @@ public class ImageAnalysisService {
                     continue;
                 }
                 
-                // Skip if it's the same auction
-                if (imageUrl.equals(auction.getImageUrl())) {
+                // Relisting your own item with the same photo is not fraud
+                if (auction.getId().equals(subject.getId()) || auction.getSellerId().equals(subject.getSellerId())) {
                     continue;
                 }
                 
@@ -764,21 +670,6 @@ public class ImageAnalysisService {
                     matches.add(match);
                     
                     logger.info("Found duplicate image: {} matches {}", imageUrl, auction.getImageUrl());
-                } else {
-                    // Calculate similarity based on file size difference
-                    long sizeDiff = Math.abs(imageData.length - compareImageData.length);
-                    long avgSize = (imageData.length + compareImageData.length) / 2;
-                    double sizeSimilarity = 1.0 - (Math.min(sizeDiff, avgSize) / (double) avgSize);
-                    
-                    // If sizes are very similar (>80%), consider it a potential match
-                    if (sizeSimilarity > 0.8 && imageData.length > 10000) { // Only for images > 10KB
-                        Map<String, Object> match = new HashMap<>();
-                        match.put("url", auction.getImageUrl());
-                        match.put("source", "internal_similar");
-                        match.put("title", "Similar image found in auction: " + auction.getTitle());
-                        match.put("similarity", sizeSimilarity * 0.7); // Lower confidence
-                        matches.add(match);
-                    }
                 }
             }
             

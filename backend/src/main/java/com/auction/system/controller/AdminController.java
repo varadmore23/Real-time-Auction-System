@@ -5,6 +5,7 @@ import com.auction.system.service.DistributedCoordinatorService;
 import com.auction.system.service.LamportClockService;
 import com.auction.system.service.AuctionService;
 import com.auction.system.websocket.AuctionWebSocketHandler;
+import com.auction.system.auth.AuthUser;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -40,6 +41,9 @@ public class AdminController {
     
     @Autowired
     private AuctionWebSocketHandler webSocketHandler;
+    
+    @Autowired
+    private com.auction.system.realtime.RealtimeBroadcaster broadcaster;
     
     @Autowired
     private com.auction.system.service.UserManagementService userManagementService;
@@ -179,7 +183,7 @@ public class AdminController {
      */
     private CoordinatorService.ServerStatus createOfflineStatus(int serverId) {
         return new CoordinatorService.ServerStatus(
-            serverId, false, 0, false, System.currentTimeMillis(), 0
+            serverId, false, 0, false, 0, 0
         );
     }
     
@@ -215,26 +219,6 @@ public class AdminController {
             
         } catch (Exception e) {
             logger.error("Failed to get clock sync status", e);
-            return ResponseEntity.internalServerError().build();
-        }
-    }
-    
-    /**
-     * Trigger manual clock synchronization
-     */
-    @PostMapping("/clock-sync/synchronize")
-    public ResponseEntity<Map<String, Object>> triggerClockSynchronization() {
-        try {
-            // This would trigger Berkeley clock synchronization
-            Map<String, Object> result = new HashMap<>();
-            result.put("message", "Clock synchronization triggered");
-            result.put("timestamp", System.currentTimeMillis());
-            result.put("localClock", lamportClockService.getCurrentTime());
-            
-            return ResponseEntity.ok(result);
-            
-        } catch (Exception e) {
-            logger.error("Failed to trigger clock synchronization", e);
             return ResponseEntity.internalServerError().build();
         }
     }
@@ -375,19 +359,6 @@ public class AdminController {
             // End the auction and declare winner
             com.auction.system.model.Auction endedAuction = auctionService.endAuctionEarly(auctionId);
             
-            // Broadcast WebSocket notification
-            try {
-                int timestamp = lamportClockService.incrementAndGet();
-                webSocketHandler.broadcastAuctionUpdate(auctionId, endedAuction, timestamp);
-                
-                // Send winner notification if there's a winner
-                if (endedAuction.getWinnerId() != null) {
-                    sendWinnerNotification(endedAuction);
-                }
-            } catch (Exception e) {
-                logger.warn("Failed to send notifications, but auction ended successfully", e);
-            }
-            
             Map<String, Object> response = new HashMap<>();
             response.put("success", true);
             response.put("auctionId", auctionId);
@@ -454,6 +425,9 @@ public class AdminController {
         
         int serverCount = serverLoad.size();
         double expectedConnections = (double) totalConnections / serverCount;
+        if (expectedConnections == 0) {
+            return 1; // nothing connected, so nothing is out of balance
+        }
         
         double variance = serverLoad.values().stream()
                 .mapToDouble(load -> Math.pow((Integer) load.getOrDefault("activeConnections", 0) - expectedConnections, 2))
@@ -523,7 +497,7 @@ public class AdminController {
         try {
             int hours = request.containsKey("hours") ? 
                 Integer.parseInt(request.get("hours").toString()) : 24;
-            String reason = request.containsKey("reason") ? 
+            String reason = request.get("reason") != null ? 
                 request.get("reason").toString() : "Administrative action";
             
             com.auction.system.model.User user = userManagementService.suspendUser(userId, hours, reason);
@@ -551,7 +525,7 @@ public class AdminController {
             @PathVariable String userId,
             @RequestBody Map<String, Object> request) {
         try {
-            String reason = request.containsKey("reason") ? 
+            String reason = request.get("reason") != null ? 
                 request.get("reason").toString() : "Administrative action";
             
             com.auction.system.model.User user = userManagementService.banUser(userId, reason);
@@ -634,22 +608,21 @@ public class AdminController {
      */
     @PostMapping("/verify/{userId}")
     public ResponseEntity<Map<String, Object>> verifyUser(
+            AuthUser me,
             @PathVariable String userId,
             @RequestBody Map<String, Object> request) {
         try {
-            String adminIdStr = request.containsKey("adminId") ? 
-                request.get("adminId").toString() : null;
             String status = request.containsKey("status") ? 
                 request.get("status").toString() : null;
-            String notes = request.containsKey("notes") ? 
+            String notes = request.get("notes") != null ? 
                 request.get("notes").toString() : "";
             
-            if (adminIdStr == null || status == null) {
-                throw new RuntimeException("adminId and status are required");
+            if (status == null) {
+                throw new RuntimeException("status is required");
             }
             
             java.util.UUID userIdUUID = java.util.UUID.fromString(userId);
-            java.util.UUID adminIdUUID = java.util.UUID.fromString(adminIdStr);
+            java.util.UUID adminIdUUID = me.id();
             
             com.auction.system.model.User user = verificationService.verifyUser(userIdUUID, adminIdUUID, status, notes);
             
@@ -658,13 +631,13 @@ public class AdminController {
                 Map<String, Object> notification = new HashMap<>();
                 if ("verified".equals(status)) {
                     notification.put("type", "VERIFICATION_APPROVED");
-                    notification.put("message", "You are now a Verified Seller ✅");
+                    notification.put("message", "You are now a verified seller");
                 } else {
                     notification.put("type", "VERIFICATION_REJECTED");
                     notification.put("message", "Verification rejected: " + notes + " — please re-upload documents.");
                 }
                 notification.put("userId", userId);
-                webSocketHandler.sendToUser(userId, notification);
+                broadcaster.toUser(userIdUUID, notification);
             } catch (Exception e) {
                 logger.warn("Failed to send verification notification", e);
             }
@@ -761,22 +734,21 @@ public class AdminController {
      */
     @PostMapping("/reports/{reportId}/review")
     public ResponseEntity<Map<String, Object>> reviewReport(
+            AuthUser me,
             @PathVariable String reportId,
             @RequestBody Map<String, Object> request) {
         try {
-            String adminIdStr = request.containsKey("adminId") ? 
-                request.get("adminId").toString() : null;
             String status = request.containsKey("status") ? 
                 request.get("status").toString() : null;
-            String adminNotes = request.containsKey("adminNotes") ? 
+            String adminNotes = request.get("adminNotes") != null ? 
                 request.get("adminNotes").toString() : "";
             
-            if (adminIdStr == null || status == null) {
-                throw new RuntimeException("adminId and status are required");
+            if (status == null) {
+                throw new RuntimeException("status is required");
             }
             
             java.util.UUID reportIdUUID = java.util.UUID.fromString(reportId);
-            java.util.UUID adminIdUUID = java.util.UUID.fromString(adminIdStr);
+            java.util.UUID adminIdUUID = me.id();
             
             com.auction.system.model.AuctionReport report = auctionReportService.updateReportStatus(
                 reportIdUUID, adminIdUUID, status, adminNotes);
@@ -784,24 +756,12 @@ public class AdminController {
             // If report is reviewed (accepted), flag the auction
             if ("reviewed".equals(status)) {
                 try {
-                    com.auction.system.model.Auction auction = auctionService.getAuction(
-                        report.getAuctionId().toString());
-                    if (auction != null) {
+                    auctionService.modify(report.getAuctionId(), auction -> {
                         auction.setIsFlagged(true);
                         auction.setFlaggedReason(adminNotes);
                         auction.setFlaggedAt(java.time.LocalDateTime.now());
                         auction.setFlaggedByAdminId(adminIdUUID);
-                        auctionService.updateAuction(auction);
-                        
-                        // Broadcast auction flagged update
-                        webSocketHandler.broadcastAuctionUpdate(
-                            auction.getId().toString(), 
-                            auction, 
-                            lamportClockService.incrementAndGet()
-                        );
-                        
-                        logger.info("Auction {} flagged after report review", auction.getId());
-                    }
+                    });
                 } catch (Exception e) {
                     logger.error("Failed to flag auction after report review", e);
                 }
@@ -822,7 +782,7 @@ public class AdminController {
                 notification.put("reportId", reportId);
                 notification.put("timestamp", System.currentTimeMillis());
                 
-                webSocketHandler.sendToUser(report.getReportedByUserId().toString(), notification);
+                broadcaster.toUser(report.getReportedByUserId(), notification);
                 logger.info("Notification sent to user {} about report review", report.getReportedByUserId());
             } catch (Exception e) {
                 logger.warn("Failed to send notification to reporter", e);
@@ -875,50 +835,9 @@ public class AdminController {
      * DELETE /api/admin/auctions/{auctionId}/force-delete
      */
     @DeleteMapping("/auctions/{auctionId}/force-delete")
-    public ResponseEntity<Map<String, Object>> forceDeleteAuction(@PathVariable String auctionId) {
-        try {
-            // Verify auction is flagged
-            com.auction.system.model.Auction auction = auctionService.getAuction(auctionId);
-            if (auction == null) {
-                Map<String, Object> error = new HashMap<>();
-                error.put("success", false);
-                error.put("message", "Auction not found");
-                return ResponseEntity.notFound().build();
-            }
-            
-            if (!auction.getIsFlagged()) {
-                Map<String, Object> error = new HashMap<>();
-                error.put("success", false);
-                error.put("message", "Only flagged auctions can be force deleted");
-                return ResponseEntity.badRequest().body(error);
-            }
-            
-            // Delete the auction
-            auctionService.forceDeleteAuction(auctionId);
-            
-            // Broadcast deletion
-            try {
-                Map<String, Object> update = new HashMap<>();
-                update.put("type", "AUCTION_DELETED");
-                update.put("auctionId", auctionId);
-                update.put("timestamp", System.currentTimeMillis());
-                webSocketHandler.broadcastAuctionUpdate(auctionId, null, lamportClockService.incrementAndGet());
-            } catch (Exception e) {
-                logger.warn("Failed to broadcast auction deletion", e);
-            }
-            
-            Map<String, Object> response = new HashMap<>();
-            response.put("success", true);
-            response.put("message", "Flagged auction deleted successfully");
-            
-            return ResponseEntity.ok(response);
-        } catch (Exception e) {
-            logger.error("Failed to force delete auction: {}", auctionId, e);
-            Map<String, Object> error = new HashMap<>();
-            error.put("success", false);
-            error.put("message", e.getMessage());
-            return ResponseEntity.badRequest().body(error);
-        }
+    public Map<String, Object> forceDeleteAuction(@PathVariable String auctionId) {
+        auctionService.forceDeleteAuction(auctionId);
+        return Map.of("success", true, "message", "Flagged auction deleted successfully");
     }
     
     /**
@@ -956,15 +875,13 @@ public class AdminController {
             @RequestParam(required = false) String severity,
             @RequestParam(required = false, defaultValue = "false") Boolean acknowledged) {
         try {
-            List<com.auction.system.model.BidAlert> alerts;
-            
-            if (Boolean.FALSE.equals(acknowledged)) {
-                alerts = bidAlertRepository.findByAcknowledgedFalseOrderByDetectedAtDesc();
-            } else if (severity != null) {
-                alerts = bidAlertRepository.findBySeverityOrderByDetectedAtDesc(
-                    com.auction.system.model.BidAlert.Severity.valueOf(severity.toUpperCase()));
-            } else {
-                alerts = bidAlertRepository.findAll();
+            List<com.auction.system.model.BidAlert> alerts = Boolean.TRUE.equals(acknowledged)
+                ? bidAlertRepository.findAll()
+                : bidAlertRepository.findByAcknowledgedFalseOrderByDetectedAtDesc();
+            if (severity != null) {
+                alerts = alerts.stream()
+                    .filter(alert -> alert.getSeverity().name().equalsIgnoreCase(severity))
+                    .collect(java.util.stream.Collectors.toList());
             }
             
             List<Map<String, Object>> alertList = alerts.stream().map(alert -> {
@@ -992,8 +909,8 @@ public class AdminController {
      */
     @PostMapping("/bid-alerts/{alertId}/acknowledge")
     public ResponseEntity<Map<String, Object>> acknowledgeAlert(
-            @PathVariable String alertId,
-            @RequestBody(required = false) Map<String, String> request) {
+            AuthUser me,
+            @PathVariable String alertId) {
         try {
             com.auction.system.model.BidAlert alert = bidAlertRepository.findById(
                 java.util.UUID.fromString(alertId)).orElse(null);
@@ -1007,9 +924,7 @@ public class AdminController {
             
             alert.setAcknowledged(true);
             alert.setAcknowledgedAt(java.time.LocalDateTime.now());
-            if (request != null && request.containsKey("acknowledgedBy")) {
-                alert.setAcknowledgedBy(java.util.UUID.fromString(request.get("acknowledgedBy")));
-            }
+            alert.setAcknowledgedBy(me.id());
             bidAlertRepository.save(alert);
             
             Map<String, Object> response = new HashMap<>();
@@ -1037,19 +952,6 @@ public class AdminController {
             // End the auction and declare winner
             com.auction.system.model.Auction endedAuction = auctionService.endAuctionEarly(auctionId);
             
-            // Broadcast WebSocket notification
-            try {
-                int timestamp = lamportClockService.incrementAndGet();
-                webSocketHandler.broadcastAuctionUpdate(auctionId, endedAuction, timestamp);
-                
-                // Send winner notification if there's a winner
-                if (endedAuction.getWinnerId() != null) {
-                    sendWinnerNotification(endedAuction);
-                }
-            } catch (Exception e) {
-                logger.warn("Failed to send notifications, but auction ended successfully", e);
-            }
-            
             Map<String, Object> response = new HashMap<>();
             response.put("success", true);
             response.put("auctionId", auctionId);
@@ -1069,31 +971,11 @@ public class AdminController {
     }
     
     /**
-     * Send winner notification via WebSocket
+     * Latest bids across all auctions
      */
-    private void sendWinnerNotification(com.auction.system.model.Auction auction) {
-        try {
-            if (auction.getWinnerId() == null) {
-                return;
-            }
-            
-            Map<String, Object> notification = new HashMap<>();
-            notification.put("type", "AUCTION_WON");
-            notification.put("auctionId", auction.getId().toString());
-            notification.put("auctionTitle", auction.getTitle());
-            notification.put("finalBidAmount", auction.getCurrentPrice());
-            notification.put("endTime", auction.getEndTime());
-            notification.put("message", "Congratulations! You won the auction: " + auction.getTitle());
-            notification.put("timestamp", System.currentTimeMillis());
-            
-            // Send to winner's personal queue
-            webSocketHandler.sendToUser(auction.getWinnerId().toString(), notification);
-            
-            logger.info("Winner notification sent to user {} for auction {}", 
-                       auction.getWinnerId(), auction.getId());
-        } catch (Exception e) {
-            logger.error("Failed to send winner notification", e);
-        }
+    @GetMapping("/recent-bids")
+    public List<com.auction.system.dto.BidWithBidderName> getRecentBids() {
+        return auctionService.getRecentBids();
     }
     
     /**
@@ -1160,127 +1042,16 @@ public class AdminController {
      */
     @PostMapping("/image-verifications/{auctionId}/approve")
     public ResponseEntity<Map<String, Object>> approveImageVerification(
-            @PathVariable String auctionId,
+            AuthUser me,
+            @PathVariable java.util.UUID auctionId,
             @RequestBody(required = false) Map<String, String> request) {
         try {
-            java.util.UUID auctionIdUUID = java.util.UUID.fromString(auctionId);
-            com.auction.system.model.Auction auction = auctionService.getAuction(auctionId);
-            
-            if (auction == null) {
-                Map<String, Object> error = new HashMap<>();
-                error.put("success", false);
-                error.put("message", "Auction not found");
-                return ResponseEntity.badRequest().body(error);
-            }
-            
-            // Get admin ID from request or use system admin
-            java.util.UUID adminId = null;
-            if (request != null && request.containsKey("adminId")) {
-                adminId = java.util.UUID.fromString(request.get("adminId"));
-            } else {
-                // Find admin user
-                com.auction.system.model.User adminUser = userRepository.findByUsername("admin").orElse(null);
-                if (adminUser != null) {
-                    adminId = adminUser.getId();
-                }
-            }
-            
-            // CRITICAL: Deduct listing fee BEFORE approving
-            logger.info("========== APPROVAL PROCESS START ==========");
-            logger.info("Auction ID: {}", auctionId);
-            logger.info("Auction Status: {}", auction.getStatus());
-            logger.info("Auction Starting Price: ₹{}", auction.getStartingPrice());
-            logger.info("Seller ID: {}", auction.getSellerId());
-            logger.info("Admin ID: {}", adminId);
-            
-            if ("PENDING".equals(auction.getStatus())) {
-                logger.info("Status is PENDING - proceeding with listing fee deduction...");
-                try {
-                    if (adminId == null) {
-                        logger.error("Admin user not found!");
-                        throw new RuntimeException("Admin user not found");
-                    }
-                    
-                    // Deduct listing fee from seller and credit to admin
-                    logger.info("Calling walletService.deductListingFee()...");
-                    walletService.deductListingFee(
-                        auction.getSellerId(),
-                        auction.getStartingPrice(),
-                        auctionIdUUID,
-                        adminId
-                    );
-                    
-                    logger.info("✓ Listing fee deducted successfully for auction {}", auctionId);
-                    
-                } catch (RuntimeException e) {
-                    logger.error("!!! LISTING FEE DEDUCTION FAILED !!!", e);
-                    logger.error("Error message: {}", e.getMessage());
-                    // Handle insufficient funds error
-                    if (e.getMessage().contains("Insufficient balance")) {
-                        Map<String, Object> error = new HashMap<>();
-                        error.put("success", false);
-                        error.put("error", "INSUFFICIENT_FUNDS_FOR_LISTING_FEE");
-                        error.put("message", "User does not have enough balance to pay listing fee: " + e.getMessage());
-                        logger.error("Returning INSUFFICIENT_FUNDS error to client");
-                        return ResponseEntity.badRequest().body(error);
-                    }
-                    throw e; // Re-throw other exceptions
-                }
-            } else {
-                logger.info("Auction status is NOT PENDING (status={}), skipping listing fee deduction", auction.getStatus());
-            }
-            
-            // Approve image
-            auction.setImageValidationStatus("approved");
-            auction.setValidatedAt(java.time.LocalDateTime.now());
-            auction.setValidatedByAdminId(adminId);
-            if (request != null && request.containsKey("notes")) {
-                auction.setImageValidationNotes(request.get("notes"));
-            }
-            
-            // If auction was pending, make it active
-            if ("PENDING".equals(auction.getStatus())) {
-                auction.setStatus("ACTIVE");
-            }
-            
-            auctionService.updateAuction(auction);
-            
-            // Create user message for approval
-            try {
-                userMessageService.createMessage(
-                    auction.getSellerId(),
-                    adminId,
-                    null, // reportId
-                    auction.getId(),
-                    "IMAGE_APPROVED",
-                    "Image Verification Approved",
-                    "Your auction image was approved and is now active.",
-                    "ACCEPTED"
-                );
-            } catch (Exception e) {
-                logger.warn("Failed to create user message", e);
-            }
-            
-            // Notify seller
-            try {
-                imageAnalysisService.notifySeller(auction.getSellerId(), 
-                    "Your auction image has been approved. Your auction is now live.");
-            } catch (Exception e) {
-                logger.warn("Failed to notify seller", e);
-            }
-            
-            Map<String, Object> response = new HashMap<>();
-            response.put("success", true);
-            response.put("message", "Image verification approved");
-            response.put("auctionId", auctionId);
-            
-            return ResponseEntity.ok(response);
-        } catch (Exception e) {
-            logger.error("Failed to approve image verification: {}", auctionId, e);
-            Map<String, Object> error = new HashMap<>();
-            error.put("success", false);
-            error.put("message", e.getMessage());
-            return ResponseEntity.badRequest().body(error);
+            auctionService.approveListing(auctionId, me.id(), request == null ? null : request.get("notes"));
+            return ResponseEntity.ok(Map.of(
+                "success", true, "message", "Image verification approved", "auctionId", auctionId));
+        } catch (com.auction.system.exception.InsufficientFundsException e) {
+            return ResponseEntity.badRequest().body(Map.of(
+                "success", false, "error", "INSUFFICIENT_FUNDS_FOR_LISTING_FEE", "message", e.getMessage()));
         }
     }
     
@@ -1289,81 +1060,43 @@ public class AdminController {
      * POST /api/admin/image-verifications/{auctionId}/reject
      */
     @PostMapping("/image-verifications/{auctionId}/reject")
-    public ResponseEntity<Map<String, Object>> rejectImageVerification(
-            @PathVariable String auctionId,
-            @RequestBody Map<String, String> request) {
+    public Map<String, Object> rejectImageVerification(
+            AuthUser me,
+            @PathVariable java.util.UUID auctionId,
+            @RequestBody(required = false) Map<String, String> request) {
+        String given = request == null ? null : request.get("notes");
+        String notes = given == null || given.isBlank() ? "Image rejected by admin" : given.trim();
+        
+        com.auction.system.model.Auction auction = auctionService.modify(auctionId, a -> {
+            if ("ENDED".equals(a.getStatus())) {
+                throw new com.auction.system.exception.ApiException(
+                    org.springframework.http.HttpStatus.CONFLICT, "This auction has already ended");
+            }
+            java.time.LocalDateTime now = java.time.LocalDateTime.now();
+            a.setImageValidationStatus("rejected");
+            a.setValidatedAt(now);
+            a.setValidatedByAdminId(me.id());
+            a.setImageValidationNotes(notes);
+            a.setIsFlagged(true);
+            a.setFlaggedReason("Image verification rejected: " + notes);
+            a.setFlaggedAt(now);
+            a.setFlaggedByAdminId(me.id());
+            a.setStatus("INACTIVE");
+        });
+        
+        imageAnalysisService.suspendSeller(auction.getSellerId(), 12);
         try {
-            java.util.UUID auctionIdUUID = java.util.UUID.fromString(auctionId);
-            com.auction.system.model.Auction auction = auctionService.getAuction(auctionId);
-            
-            if (auction == null) {
-                Map<String, Object> error = new HashMap<>();
-                error.put("success", false);
-                error.put("message", "Auction not found");
-                return ResponseEntity.badRequest().body(error);
-            }
-            
-            String notes = request != null ? request.getOrDefault("notes", "Image rejected by admin") : "Image rejected by admin";
-            java.util.UUID adminId = null;
-            if (request != null && request.containsKey("adminId")) {
-                adminId = java.util.UUID.fromString(request.get("adminId"));
-            }
-            
-            // Reject image
-            auction.setImageValidationStatus("rejected");
-            auction.setValidatedAt(java.time.LocalDateTime.now());
-            auction.setValidatedByAdminId(adminId);
-            auction.setImageValidationNotes(notes);
-            
-            // Flag the auction
-            auction.setIsFlagged(true);
-            auction.setFlaggedReason("Image verification rejected: " + notes);
-            auction.setFlaggedAt(java.time.LocalDateTime.now());
-            auction.setFlaggedByAdminId(adminId);
-            
-            // Set status to inactive
-            auction.setStatus("INACTIVE");
-            
-            auctionService.updateAuction(auction);
-            
-            // Create user message for rejection
-            try {
-                userMessageService.createMessage(
-                    auction.getSellerId(),
-                    adminId,
-                    null, // reportId
-                    auction.getId(),
-                    "IMAGE_REJECTED",
-                    "Image Verification Rejected",
-                    "Your image was rejected. Your account is suspended for 12 hours.",
-                    "REJECTED"
-                );
-            } catch (Exception e) {
-                logger.warn("Failed to create user message", e);
-            }
-            
-            // Suspend seller for 12 hours
-            try {
-                imageAnalysisService.suspendSeller(auction.getSellerId(), 12);
-                imageAnalysisService.notifySeller(auction.getSellerId(), 
-                    "Your auction image was rejected: " + notes + ". Please upload a new image. Your account has been suspended for 12 hours.");
-            } catch (Exception e) {
-                logger.warn("Failed to suspend seller or send notification", e);
-            }
-            
-            Map<String, Object> response = new HashMap<>();
-            response.put("success", true);
-            response.put("message", "Image verification rejected");
-            response.put("auctionId", auctionId);
-            
-            return ResponseEntity.ok(response);
+            userMessageService.createMessage(auction.getSellerId(), me.id(), null, auctionId,
+                "IMAGE_REJECTED", "Image rejected",
+                "The image for \"" + auction.getTitle() + "\" was rejected: " + notes
+                    + ". Your account is suspended for 12 hours.", "REJECTED");
+            broadcaster.toUser(auction.getSellerId(), Map.of(
+                "type", "IMAGE_REJECTED", "auctionId", auctionId.toString(),
+                "message", "Your auction image was rejected: " + notes));
         } catch (Exception e) {
-            logger.error("Failed to reject image verification: {}", auctionId, e);
-            Map<String, Object> error = new HashMap<>();
-            error.put("success", false);
-            error.put("message", e.getMessage());
-            return ResponseEntity.badRequest().body(error);
+            logger.warn("Failed to notify seller about image rejection", e);
         }
+        return Map.of("success", true, "message", "Image verification rejected", "auctionId", auctionId);
     }
     
     /**

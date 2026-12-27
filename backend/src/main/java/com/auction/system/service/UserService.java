@@ -1,451 +1,261 @@
 package com.auction.system.service;
 
+import com.auction.system.auth.VerifiedIdentity;
+import com.auction.system.exception.ApiException;
+import com.auction.system.model.Auction;
+import com.auction.system.model.Bid;
 import com.auction.system.model.User;
-import com.auction.system.repository.UserRepository;
 import com.auction.system.repository.AuctionRepository;
 import com.auction.system.repository.BidRepository;
+import com.auction.system.repository.UserRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /**
- * Service for managing users
+ * Service for managing users. Passwords never reach this application; Firebase keeps them.
  */
 @Service
 public class UserService {
-    
+
     private static final Logger logger = LoggerFactory.getLogger(UserService.class);
-    
+
     @Autowired
     private UserRepository userRepository;
-    
+
     @Autowired
     private AuctionRepository auctionRepository;
-    
+
     @Autowired
     private BidRepository bidRepository;
-    
+
+    @Value("${app.admin.email:}")
+    private String adminEmail;
+
+    // ========== SIGNING IN ==========
+
     /**
-     * Register a new user via Firebase
-     * IMPORTANT: Password is NOT stored - Firebase handles authentication
-     * For Google users: If email exists, update firebase_uid instead of rejecting
+     * Create an account for a Firebase identity, or return the one it already has.
      */
     @Transactional
-    public User registerFirebaseUser(String firebaseUid, String email, String username) {
+    public User registerFirebaseUser(VerifiedIdentity identity, String requestedUsername, boolean autoRename) {
+        User known = userRepository.findByFirebaseUid(identity.uid()).orElse(null);
+        if (known != null) {
+            return known;
+        }
+        User sameEmail = userRepository.findByEmail(identity.email()).orElse(null);
+        if (sameEmail != null) {
+            // Only someone who proved they own the address may take over the account behind it
+            if (!identity.emailVerified()) {
+                throw new ApiException(HttpStatus.CONFLICT,
+                        "This email already has an account. Verify the address, then sign in.");
+            }
+            return link(sameEmail, identity);
+        }
+
+        String username = autoRename ? freeUsername(requestedUsername) : requestedUsername.trim();
+        requireValidUsername(username);
+        if (!isUsernameAvailable(username)) {
+            throw new ApiException(HttpStatus.CONFLICT, "That username is taken. Try another one.");
+        }
+
+        User user = new User();
+        user.setFirebaseUid(identity.uid());
+        user.setUsername(username);
+        user.setEmail(identity.email());
+        user.setCreatedAt(LocalDateTime.now());
+        user.setUpdatedAt(LocalDateTime.now());
         try {
-            // Check if Firebase UID already exists
-            if (userRepository.findByFirebaseUid(firebaseUid).isPresent()) {
-                logger.info("Firebase user already registered: {}", firebaseUid);
-                return userRepository.findByFirebaseUid(firebaseUid).get();
-            }
-            
-            // Check if email already exists - for Google/Firebase users, update their firebase_uid
-            if (userRepository.findByEmail(email).isPresent()) {
-                User existingUser = userRepository.findByEmail(email).get();
-                
-                // If user exists but has different/no firebase_uid, update it
-                if (existingUser.getFirebaseUid() == null || 
-                    existingUser.getFirebaseUid().isEmpty() || 
-                    !existingUser.getFirebaseUid().equals(firebaseUid)) {
-                    existingUser.setFirebaseUid(firebaseUid);
-                    existingUser.setUpdatedAt(LocalDateTime.now());
-                    User updatedUser = userRepository.save(existingUser);
-                    logger.info("Updated existing user with Firebase UID: {} (email: {})", firebaseUid, email);
-                    return updatedUser;
-                } else {
-                    // User already has this Firebase UID - just return it
-                    logger.info("User already registered with this Firebase UID: {}", email);
-                    return existingUser;
-                }
-            }
-            
-            // Check if username already exists - if so, generate a unique one
-            String finalUsername = username;
-            if (userRepository.findByUsername(username).isPresent()) {
-                // Generate unique username for Google users by appending random suffix
-                int attempt = 1;
-                while (userRepository.findByUsername(finalUsername).isPresent() && attempt < 100) {
-                    finalUsername = username + "_" + (int)(Math.random() * 10000);
-                    attempt++;
-                }
-                
-                if (userRepository.findByUsername(finalUsername).isPresent()) {
-                    throw new RuntimeException("Unable to generate unique username");
-                }
-                
-                logger.info("Username '{}' already exists, using '{}' instead", username, finalUsername);
-            }
-            
-            // Create new user with Firebase UID (NO password stored)
-            User user = new User();
-            user.setFirebaseUid(firebaseUid);
-            user.setUsername(finalUsername);
-            user.setEmail(email);
-            user.setPasswordHash(null); // No password - Firebase handles auth
-            user.setCreatedAt(LocalDateTime.now());
-            user.setUpdatedAt(LocalDateTime.now());
-            
-            User savedUser = userRepository.save(user);
-            logger.info("Firebase user registered successfully: {} (UID: {})", finalUsername, firebaseUid);
-            return savedUser;
-            
-        } catch (Exception e) {
-            logger.error("Failed to register Firebase user: {}", username, e);
-            throw new RuntimeException("Failed to register user: " + e.getMessage(), e);
+            User saved = userRepository.saveAndFlush(user);
+            logger.info("Registered user {}", saved.getId());
+            return saved;
+        } catch (DataIntegrityViolationException e) {
+            throw new ApiException(HttpStatus.CONFLICT, "That username or email is taken. Try another one.");
         }
     }
-    
+
     /**
-     * Get user by Firebase UID
-     */
-    public User getUserByFirebaseUid(String firebaseUid) {
-        try {
-            return userRepository.findByFirebaseUid(firebaseUid).orElse(null);
-        } catch (Exception e) {
-            logger.error("Failed to get user by Firebase UID: {}", firebaseUid, e);
-            return null;
-        }
-    }
-    
-    /**
-     * Get user by email
-     */
-    public User getUserByEmail(String email) {
-        try {
-            return userRepository.findByEmail(email).orElse(null);
-        } catch (Exception e) {
-            logger.error("Failed to get user by email: {}", email, e);
-            return null;
-        }
-    }
-    
-    /**
-     * Update user
+     * Find the account for a verified identity, or null if there is none yet.
      */
     @Transactional
-    public User updateUser(User user) {
-        try {
-            user.setUpdatedAt(LocalDateTime.now());
-            return userRepository.save(user);
-        } catch (Exception e) {
-            logger.error("Failed to update user: {}", user.getId(), e);
-            throw new RuntimeException("Failed to update user", e);
-        }
-    }
-    
-    /**
-     * Get email by username (for username-based login with Firebase)
-     */
-    public String getEmailByUsername(String username) {
-        try {
-            User user = userRepository.findByUsername(username).orElse(null);
-            return user != null ? user.getEmail() : null;
-        } catch (Exception e) {
-            logger.error("Failed to get email by username: {}", username, e);
-            return null;
-        }
-    }
-    
-    /**
-     * Check if username is available
-     */
-    public boolean isUsernameAvailable(String username) {
-        try {
-            return userRepository.findByUsername(username).isEmpty();
-        } catch (Exception e) {
-            logger.error("Failed to check username availability: {}", username, e);
-            return false;
-        }
-    }
-    
-    /**
-     * Check if email is available
-     */
-    public boolean isEmailAvailable(String email) {
-        try {
-            return userRepository.findByEmail(email).isEmpty();
-        } catch (Exception e) {
-            logger.error("Failed to check email availability: {}", email, e);
-            return false;
-        }
-    }
-    
-    /**
-     * Register a new user
-     */
-    @Transactional
-    public User registerUser(String username, String email, String password) {
-        try {
-            // Check if username already exists
-            if (userRepository.findByUsername(username).isPresent()) {
-                throw new RuntimeException("Username already exists: " + username);
-            }
-            
-            // Check if email already exists
-            if (userRepository.findByEmail(email).isPresent()) {
-                throw new RuntimeException("Email already exists: " + email);
-            }
-            
-            // Create new user
-            User user = new User();
-            user.setUsername(username);
-            user.setEmail(email);
-            user.setPasswordHash(hashPassword(password));
-            user.setCreatedAt(LocalDateTime.now());
-            user.setUpdatedAt(LocalDateTime.now());
-            
-            User savedUser = userRepository.save(user);
-            logger.info("User registered successfully: {}", username);
-            return savedUser;
-            
-        } catch (Exception e) {
-            logger.error("Failed to register user: {}", username, e);
-            throw new RuntimeException("Failed to register user", e);
-        }
-    }
-    
-    /**
-     * Login user
-     */
-    public User loginUser(String username, String password) {
-        try {
-            logger.debug("Attempting login for username: {}", username);
-            User user = userRepository.findByUsername(username).orElse(null);
-            
+    public User signIn(VerifiedIdentity identity) {
+        User user = userRepository.findByFirebaseUid(identity.uid())
+                .orElseGet(() -> userRepository.findByEmail(identity.email())
+                        .map(existing -> link(existing, identity))
+                        .orElse(null));
+        boolean isConfiguredAdmin = !adminEmail.isBlank() && adminEmail.equalsIgnoreCase(identity.email());
+        if (isConfiguredAdmin && (user == null || !user.isAdmin())
+                && userRepository.findByUsername(User.ADMIN_USERNAME).isEmpty()) {
             if (user == null) {
-                logger.warn("Login attempt with non-existent username: {}", username);
-                return null;
+                user = new User();
+                user.setFirebaseUid(identity.uid());
+                user.setEmail(identity.email());
+                user.setCreatedAt(LocalDateTime.now());
             }
-            
-            String hashedPassword = hashPassword(password);
-            logger.debug("Password hash for input: {}, stored hash: {}", hashedPassword, user.getPasswordHash());
-            
-            if (verifyPassword(password, user.getPasswordHash())) {
-                logger.info("User logged in successfully: {} (ID: {})", username, user.getId());
-                return user;
-            } else {
-                logger.warn("Invalid password for user: {} (expected hash: {}, got: {})", 
-                           username, user.getPasswordHash(), hashedPassword);
-                return null;
-            }
-            
-        } catch (Exception e) {
-            logger.error("Failed to login user: {}", username, e);
-            return null;
+            user.setUsername(User.ADMIN_USERNAME);
+            user.setUpdatedAt(LocalDateTime.now());
+            user = userRepository.save(user);
+            logger.info("Account {} is now the admin", user.getId());
+        }
+        return user;
+    }
+
+    private User link(User user, VerifiedIdentity identity) {
+        user.setFirebaseUid(identity.uid());
+        user.setUpdatedAt(LocalDateTime.now());
+        logger.info("Linked account {} to its Firebase identity", user.getId());
+        return userRepository.save(user);
+    }
+
+    private String freeUsername(String suggestion) {
+        String base = suggestion == null ? "" : suggestion.trim().replaceAll("\\s+", "_").replaceAll("[^A-Za-z0-9_.-]", "");
+        if (base.length() < 3) {
+            base = "bidder";
+        }
+        base = base.substring(0, Math.min(base.length(), 40));
+        String candidate = base;
+        while (!isUsernameAvailable(candidate)) {
+            candidate = base + "_" + ThreadLocalRandom.current().nextInt(1000, 1_000_000);
+        }
+        return candidate;
+    }
+
+    private void requireValidUsername(String username) {
+        if (!username.matches("[A-Za-z0-9_. -]{3,50}")) {
+            throw new ApiException(HttpStatus.BAD_REQUEST,
+                    "Use 3 to 50 letters, numbers, spaces, dots, dashes or underscores for the username");
         }
     }
-    
-    /**
-     * Get user by ID
-     */
+
+    public boolean isUsernameAvailable(String username) {
+        // "admin" carries privileges and is only given out through ADMIN_EMAIL
+        return !User.ADMIN_USERNAME.equalsIgnoreCase(username.trim()) && !userRepository.existsByUsername(username);
+    }
+
+    // ========== LOOKUPS ==========
+
+    public User getUserByEmail(String email) {
+        return userRepository.findByEmail(email).orElse(null);
+    }
+
     public User getUserById(String userId) {
         try {
             return userRepository.findById(UUID.fromString(userId)).orElse(null);
-        } catch (Exception e) {
-            logger.error("Failed to get user by ID: {}", userId, e);
+        } catch (IllegalArgumentException e) {
             return null;
         }
     }
-    
-    /**
-     * Get user by username
-     */
+
     public User getUserByUsername(String username) {
-        try {
-            return userRepository.findByUsername(username).orElse(null);
-        } catch (Exception e) {
-            logger.error("Failed to get user by username: {}", username, e);
-            return null;
-        }
+        return username == null ? null : userRepository.findByUsername(username).orElse(null);
     }
-    
-    /**
-     * Get all users
-     */
+
     public List<User> getAllUsers() {
-        try {
-            return userRepository.findAll();
-        } catch (Exception e) {
-            logger.error("Failed to get all users", e);
-            return List.of();
-        }
+        return userRepository.findAll();
     }
-    
-    /**
-     * Update user
-     */
+
+    // ========== CHANGES ==========
+
     @Transactional
-    public User updateUser(String userId, String username, String email) {
-        try {
-            User user = userRepository.findById(UUID.fromString(userId)).orElse(null);
-            if (user == null) {
-                return null;
+    public User updateUsername(String userId, String newUsername) {
+        User user = require(userId);
+        String username = newUsername.trim();
+        if (!username.equals(user.getUsername())) {
+            if (user.isAdmin()) {
+                throw new ApiException(HttpStatus.CONFLICT, "The admin account cannot be renamed");
             }
-            
-            // Check if new username is available (if changed)
-            if (!user.getUsername().equals(username)) {
-                if (userRepository.findByUsername(username).isPresent()) {
-                    throw new RuntimeException("Username already exists: " + username);
-                }
-                user.setUsername(username);
+            requireValidUsername(username);
+            if (!isUsernameAvailable(username)) {
+                throw new ApiException(HttpStatus.CONFLICT, "That username is taken. Try another one.");
             }
-            
-            // Check if new email is available (if changed)
-            if (!user.getEmail().equals(email)) {
-                if (userRepository.findByEmail(email).isPresent()) {
-                    throw new RuntimeException("Email already exists: " + email);
-                }
-                user.setEmail(email);
-            }
-            
+            user.setUsername(username);
             user.setUpdatedAt(LocalDateTime.now());
-            User savedUser = userRepository.save(user);
-            
-            logger.info("User updated successfully: {}", username);
-            return savedUser;
-            
-        } catch (Exception e) {
-            logger.error("Failed to update user: {}", userId, e);
-            throw new RuntimeException("Failed to update user", e);
         }
+        return userRepository.save(user);
     }
-    
-    /**
-     * Update user profile image
-     */
+
     @Transactional
     public User updateProfileImage(String userId, String imageUrl) {
-        try {
-            User user = userRepository.findById(UUID.fromString(userId)).orElse(null);
-            if (user == null) {
-                return null;
-            }
-            
-            user.setProfileImageUrl(imageUrl);
-            user.setUpdatedAt(LocalDateTime.now());
-            User savedUser = userRepository.save(user);
-            
-            logger.info("Profile image updated for user: {}", user.getUsername());
-            return savedUser;
-            
-        } catch (Exception e) {
-            logger.error("Failed to update profile image: {}", userId, e);
-            throw new RuntimeException("Failed to update profile image", e);
-        }
+        User user = require(userId);
+        user.setProfileImageUrl(imageUrl);
+        user.setUpdatedAt(LocalDateTime.now());
+        return userRepository.save(user);
     }
-    
-    /**
-     * Delete user
-     */
-    @Transactional
+
     public boolean deleteUser(String userId) {
-        try {
-            User user = userRepository.findById(UUID.fromString(userId)).orElse(null);
-            if (user == null) {
-                return false;
-            }
-            
-            userRepository.delete(user);
-            logger.info("User deleted successfully: {}", user.getUsername());
-            return true;
-            
-        } catch (Exception e) {
-            logger.error("Failed to delete user: {}", userId, e);
+        User user = getUserById(userId);
+        if (user == null) {
             return false;
         }
-    }
-    
-    /**
-     * Get user's auctions
-     */
-    public List<Object> getUserAuctions(String userId) {
+        if (user.isAdmin()) {
+            throw new ApiException(HttpStatus.CONFLICT, "The admin account cannot be deleted");
+        }
         try {
-            return auctionRepository.findBySellerId(UUID.fromString(userId))
-                .stream()
-                .map(auction -> Map.of(
-                    "id", auction.getId(),
-                    "title", auction.getTitle(),
-                    "description", auction.getDescription(),
-                    "startingPrice", auction.getStartingPrice(),
-                    "currentPrice", auction.getCurrentPrice(),
-                    "endTime", auction.getEndTime(),
-                    "status", auction.getStatus(),
-                    "createdAt", auction.getCreatedAt()
-                ))
-                .collect(java.util.stream.Collectors.toList());
-        } catch (Exception e) {
-            logger.error("Failed to get user auctions: {}", userId, e);
-            return List.of();
+            userRepository.delete(user);
+            return true;
+        } catch (DataIntegrityViolationException e) {
+            throw new ApiException(HttpStatus.CONFLICT, "This person has auctions or bids on record. Ban the account instead.");
         }
     }
-    
-    /**
-     * Get user's bids
-     */
-    public List<Object> getUserBids(String userId) {
-        try {
-            return bidRepository.findByBidderId(UUID.fromString(userId))
-                .stream()
-                .map(bid -> Map.of(
-                    "id", bid.getId(),
-                    "auctionId", bid.getAuctionId(),
-                    "amount", bid.getAmount(),
-                    "timestamp", bid.getTimestamp(),
-                    "logicalTimestamp", bid.getLogicalTimestamp(),
-                    "serverId", bid.getServerId()
-                ))
-                .collect(java.util.stream.Collectors.toList());
-        } catch (Exception e) {
-            logger.error("Failed to get user bids: {}", userId, e);
-            return List.of();
+
+    private User require(String userId) {
+        User user = getUserById(userId);
+        if (user == null) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "User not found");
         }
+        return user;
     }
-    
-    /**
-     * Get auctions won by user
-     */
-    public List<Object> getWonAuctions(String userId) {
-        try {
-            return auctionRepository.findByWinnerId(UUID.fromString(userId))
-                .stream()
-                .map(auction -> Map.of(
-                    "id", auction.getId(),
-                    "title", auction.getTitle(),
-                    "description", auction.getDescription(),
-                    "startingPrice", auction.getStartingPrice(),
-                    "currentPrice", auction.getCurrentPrice(),
-                    "endTime", auction.getEndTime(),
-                    "status", auction.getStatus(),
-                    "winnerId", auction.getWinnerId() != null ? auction.getWinnerId() : "",
-                    "winnerName", auction.getWinnerName() != null ? auction.getWinnerName() : "",
-                    "createdAt", auction.getCreatedAt()
-                ))
-                .collect(java.util.stream.Collectors.toList());
-        } catch (Exception e) {
-            logger.error("Failed to get won auctions: {}", userId, e);
-            return List.of();
-        }
+
+    // ========== ACTIVITY ==========
+
+    public List<Auction> getUserAuctions(String userId) {
+        return auctionRepository.findBySellerId(require(userId).getId());
     }
-    
-    /**
-     * Hash password (simple implementation - in production use BCrypt)
-     */
-    private String hashPassword(String password) {
-        // Simple hash for demo - in production use BCrypt
-        return String.valueOf(password.hashCode());
+
+    public List<Auction> getWonAuctions(String userId) {
+        return auctionRepository.findByWinnerId(require(userId).getId());
     }
-    
-    /**
-     * Verify password
-     */
-    private boolean verifyPassword(String password, String hash) {
-        return hashPassword(password).equals(hash);
+
+    /** The user's bids, newest first, each with the auction details needed to show it. */
+    public List<Map<String, Object>> getUserBids(String userId) {
+        List<Bid> bids = bidRepository.findByBidderIdOrderByTimestampDesc(require(userId).getId());
+        Map<UUID, Auction> auctions = auctionRepository.findAllById(
+                        bids.stream().map(Bid::getAuctionId).collect(Collectors.toSet()))
+                .stream().collect(Collectors.toMap(Auction::getId, Function.identity()));
+
+        return bids.stream().map(bid -> {
+            Map<String, Object> row = new HashMap<>();
+            row.put("id", bid.getId());
+            row.put("auctionId", bid.getAuctionId());
+            row.put("amount", bid.getAmount());
+            row.put("timestamp", bid.getTimestamp());
+            row.put("logicalTimestamp", bid.getLogicalTimestamp());
+            row.put("serverId", bid.getServerId());
+            Auction auction = auctions.get(bid.getAuctionId());
+            if (auction != null) {
+                row.put("auctionTitle", auction.getTitle());
+                row.put("auctionStatus", auction.getStatus());
+                row.put("auctionImageUrl", auction.getImageUrl());
+                row.put("auctionEndTime", auction.getEndTime());
+                row.put("currentPrice", auction.getCurrentPrice());
+                // Bids only ever go up, so the one matching the price is in front
+                row.put("leading", auction.getCurrentPrice().compareTo(bid.getAmount()) == 0);
+            }
+            return row;
+        }).toList();
     }
 }

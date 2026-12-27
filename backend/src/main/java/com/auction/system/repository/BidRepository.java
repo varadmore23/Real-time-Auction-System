@@ -7,6 +7,7 @@ import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import java.time.LocalDateTime;
 
@@ -37,4 +38,10 @@ public interface BidRepository extends JpaRepository<Bid, UUID> {
     List<Bid> findByServerId(@Param("serverId") Integer serverId);
     
     List<Bid> findByAuctionIdOrderByAmountDesc(UUID auctionId);
+    
+    Optional<Bid> findFirstByAuctionIdOrderByAmountDesc(UUID auctionId);
+    
+    List<Bid> findByBidderIdOrderByTimestampDesc(UUID bidderId);
+    
+    List<Bid> findTop30ByOrderByTimestampDesc();
 }

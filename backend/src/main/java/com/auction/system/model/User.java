@@ -1,5 +1,6 @@
 package com.auction.system.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.persistence.*;
 import java.time.LocalDateTime;
 import java.util.UUID;
@@ -7,6 +8,8 @@ import java.util.UUID;
 @Entity
 @Table(name = "users")
 public class User {
+    
+    public static final String ADMIN_USERNAME = "admin";
     
     @Id
     @Column(name = "id", updatable = false, nullable = false)
@@ -18,9 +21,11 @@ public class User {
     @Column(name = "email", nullable = false, unique = true)
     private String email;
     
+    @JsonIgnore
     @Column(name = "firebase_uid", unique = true)
     private String firebaseUid;
     
+    @JsonIgnore
     @Column(name = "password_hash")
     private String passwordHash;
     
@@ -48,7 +53,7 @@ public class User {
     private Boolean isVerifiedSeller = false;
     
     @Column(name = "verification_status", length = 20)
-    private String verificationStatus = "pending"; // pending, verified, rejected
+    private String verificationStatus; // null until documents are submitted, then pending, verified, rejected
     
     @Column(name = "id_front_url", columnDefinition = "TEXT")
     private String idFrontUrl;
@@ -175,6 +180,12 @@ public class User {
     /**
      * Check if user can perform actions (not banned or suspended)
      */
+    /** The admin is the account holding the reserved username "admin". */
+    @JsonIgnore
+    public boolean isAdmin() {
+        return ADMIN_USERNAME.equals(username);
+    }
+    
     public boolean canPerformActions() {
         if ("BANNED".equals(status)) {
             return false;

@@ -84,7 +84,7 @@ public class VerificationService {
      */
     public List<User> getPendingVerifications() {
         return userRepository.findAll().stream()
-            .filter(user -> "pending".equals(user.getVerificationStatus()))
+            .filter(user -> "pending".equals(user.getVerificationStatus()) && user.getIdFrontUrl() != null)
             .collect(Collectors.toList());
     }
     
@@ -93,8 +93,8 @@ public class VerificationService {
      */
     public List<User> getAllVerifications() {
         return userRepository.findAll().stream()
-            .filter(user -> user.getVerificationStatus() != null && 
-                   !user.getVerificationStatus().isEmpty())
+            // Older rows say "pending" for people who never sent anything
+            .filter(user -> user.getVerificationStatus() != null && user.getIdFrontUrl() != null)
             .collect(Collectors.toList());
     }
     
@@ -115,13 +115,8 @@ public class VerificationService {
         User admin = userRepository.findById(adminId)
             .orElseThrow(() -> new RuntimeException("Admin not found"));
         
-        // Check if admin is actually an admin
-        if (!"ADMIN".equals(admin.getStatus()) && !admin.getUsername().equals("admin")) {
-            // Try to check role from username or other method
-            // For now, we'll allow if username is "admin"
-            if (!admin.getUsername().equals("admin")) {
-                throw new RuntimeException("Only admins can verify users");
-            }
+        if (!admin.isAdmin()) {
+            throw new RuntimeException("Only admins can verify users");
         }
         
         if ("verified".equals(status)) {

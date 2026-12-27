@@ -3,6 +3,8 @@ package com.auction.system.dto;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Size;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Future;
 
@@ -12,6 +14,7 @@ import java.time.LocalDateTime;
 public class AuctionRequest {
     
     @NotBlank(message = "Title is required")
+    @Size(max = 200, message = "Title can be up to 200 characters")
     private String title;
     
     private String description;
@@ -25,9 +28,10 @@ public class AuctionRequest {
     @Future(message = "End time must be in the future")
     private LocalDateTime endTime;
     
-    @NotBlank(message = "Seller ID is required")
+    // Ignored: the seller is the signed-in user. Still accepted from older clients.
     private String sellerId;
     
+    @Pattern(regexp = "(https?://|/uploads/).+", message = "Image must be an uploaded file or a web address")
     private String imageUrl;
     
     public AuctionRequest() {}

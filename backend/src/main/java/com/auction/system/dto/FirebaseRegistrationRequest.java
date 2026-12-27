@@ -1,54 +1,16 @@
 package com.auction.system.dto;
 
-import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 
 /**
- * Request DTO for Firebase-based user registration
+ * Finishes registration for someone who already signed up with Firebase. Who they are comes
+ * from the ID token alone.
+ *
+ * @param autoRename pick a free username when the requested one is taken (for Google sign-ups,
+ *                   where the name is only a suggestion)
  */
-public class FirebaseRegistrationRequest {
-    
-    @NotBlank(message = "Firebase UID is required")
-    private String firebaseUid;
-    
-    @NotBlank(message = "Email is required")
-    @Email(message = "Invalid email format")
-    private String email;
-    
-    @NotBlank(message = "Username is required")
-    private String username;
-    
-    // Constructors
-    public FirebaseRegistrationRequest() {}
-    
-    public FirebaseRegistrationRequest(String firebaseUid, String email, String username) {
-        this.firebaseUid = firebaseUid;
-        this.email = email;
-        this.username = username;
-    }
-    
-    // Getters and Setters
-    public String getFirebaseUid() {
-        return firebaseUid;
-    }
-    
-    public void setFirebaseUid(String firebaseUid) {
-        this.firebaseUid = firebaseUid;
-    }
-    
-    public String getEmail() {
-        return email;
-    }
-    
-    public void setEmail(String email) {
-        this.email = email;
-    }
-    
-    public String getUsername() {
-        return username;
-    }
-    
-    public void setUsername(String username) {
-        this.username = username;
-    }
+public record FirebaseRegistrationRequest(
+        @NotBlank(message = "Sign-in token is required") String idToken,
+        @NotBlank(message = "Enter a username") String username,
+        boolean autoRename) {
 }

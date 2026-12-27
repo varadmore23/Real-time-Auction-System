@@ -13,7 +13,15 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.auction.system.exception.ApiException;
+import com.auction.system.exception.InsufficientFundsException;
+import org.springframework.http.HttpStatus;
+
 import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.List;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -33,6 +41,8 @@ public class WalletService {
     private static final BigDecimal LISTING_FEE_LOW = new BigDecimal("25.00");
     private static final BigDecimal LISTING_FEE_HIGH = new BigDecimal("100.00");
     private static final BigDecimal PRICE_THRESHOLD = new BigDecimal("5000.00");
+    private static final BigDecimal MIN_DEPOSIT = BigDecimal.ONE;
+    private static final BigDecimal MAX_DEPOSIT = new BigDecimal("1000000.00");
     private static final BigDecimal PROCESSING_FEE_PERCENTAGE = new BigDecimal("0.025"); // 2.5%
     
     /**
@@ -66,187 +76,113 @@ public class WalletService {
     }
     
     /**
-     * Add funds to wallet (instant deposit)
+     * Load a wallet for a balance change. Holds the row until the transaction ends, so two
+     * nodes can never overwrite each other's balance.
      */
-    @Transactional
-    public WalletTransaction addFunds(UUID userId, BigDecimal amount) {
-        if (amount.compareTo(BigDecimal.ZERO) <= 0) {
-            throw new RuntimeException("Amount must be greater than zero");
-        }
-        
-        Wallet wallet = getOrCreateWallet(userId);
-        BigDecimal oldBalance = wallet.getBalance();
-        BigDecimal newBalance = oldBalance.add(amount);
-        
-        wallet.setBalance(newBalance);
+    private Wallet lockWallet(UUID userId) {
+        return walletRepository.findByUserIdForUpdate(userId).orElseGet(() -> {
+            createWallet(userId);
+            return walletRepository.findByUserIdForUpdate(userId).orElseThrow();
+        });
+    }
+    
+    /** Change a locked wallet's balance and write the matching ledger entry. */
+    private WalletTransaction post(Wallet wallet, TransactionType type, BigDecimal change,
+                                   String description, UUID referenceId) {
+        BigDecimal before = wallet.getBalance();
+        BigDecimal after = before.add(change);
+        wallet.setBalance(after);
         walletRepository.save(wallet);
         
         WalletTransaction transaction = new WalletTransaction(
-                wallet.getId(),
-                TransactionType.DEPOSIT,
-                amount,
-                oldBalance,
-                newBalance,
-                "Wallet top-up"
-        );
-        
+                wallet.getId(), type, change.abs(), before, after, description);
+        transaction.setReferenceId(referenceId);
         return transactionRepository.save(transaction);
     }
     
     /**
-     * Deduct listing fee when auction is created
+     * Add funds to wallet (instant deposit)
      */
     @Transactional
-    public void deductListingFee(UUID sellerId, BigDecimal startingPrice, UUID auctionId, UUID adminUserId) {
-        logger.info("========== LISTING FEE DEDUCTION START ==========");
-        logger.info("Seller ID: {}", sellerId);
-        logger.info("Starting Price: ₹{}", startingPrice);
-        logger.info("Auction ID: {}", auctionId);
-        logger.info("Admin ID: {}", adminUserId);
-        
-        BigDecimal listingFee = startingPrice.compareTo(PRICE_THRESHOLD) < 0 
-                ? LISTING_FEE_LOW 
-                : LISTING_FEE_HIGH;
-        
-        logger.info("Calculated Listing Fee: ₹{}", listingFee);
-        logger.info("Price Threshold: ₹{}", PRICE_THRESHOLD);
-        
-        Wallet sellerWallet = getOrCreateWallet(sellerId);
-        logger.info("Seller Wallet ID: {}", sellerWallet.getId());
-        logger.info("Seller Wallet Balance BEFORE: ₹{}", sellerWallet.getBalance());
-        
-        if (sellerWallet.getBalance().compareTo(listingFee) < 0) {
-            logger.error("INSUFFICIENT BALANCE! Required: ₹{}, Available: ₹{}", listingFee, sellerWallet.getBalance());
-            throw new RuntimeException("Insufficient balance for listing fee. Required: ₹" + listingFee);
+    public WalletTransaction addFunds(UUID userId, BigDecimal amount) {
+        if (amount == null || amount.compareTo(MIN_DEPOSIT) < 0) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "Enter an amount of at least ₹1");
         }
-        
-        // Deduct from seller
-        BigDecimal oldSellerBalance = sellerWallet.getBalance();
-        BigDecimal newSellerBalance = oldSellerBalance.subtract(listingFee);
-        logger.info("SELLER: Old Balance = ₹{}, New Balance = ₹{}", oldSellerBalance, newSellerBalance);
-        
-        sellerWallet.setBalance(newSellerBalance);
-        Wallet savedSellerWallet = walletRepository.save(sellerWallet);
-        logger.info("✓ Seller wallet updated successfully. ID: {}, Balance: ₹{}", savedSellerWallet.getId(), savedSellerWallet.getBalance());
-        
-        WalletTransaction sellerTransaction = new WalletTransaction(
-                sellerWallet.getId(),
-                TransactionType.LISTING_FEE,
-                listingFee,
-                oldSellerBalance,
-                newSellerBalance,
-                "Listing fee charged for auction approval"
-        );
-        sellerTransaction.setReferenceId(auctionId);
-        WalletTransaction savedSellerTx = transactionRepository.save(sellerTransaction);
-        logger.info("✓ Seller transaction saved. ID: {}, Type: LISTING_FEE, Amount: ₹{}", savedSellerTx.getId(), listingFee);
-        
-        // Add to admin wallet
-        Wallet adminWallet = getOrCreateWallet(adminUserId);
-        logger.info("Admin Wallet ID: {}", adminWallet.getId());
-        logger.info("Admin Wallet Balance BEFORE: ₹{}", adminWallet.getBalance());
-        
-        BigDecimal oldAdminBalance = adminWallet.getBalance();
-        BigDecimal newAdminBalance = oldAdminBalance.add(listingFee);
-        logger.info("ADMIN: Old Balance = ₹{}, New Balance = ₹{}", oldAdminBalance, newAdminBalance);
-        
-        adminWallet.setBalance(newAdminBalance);
-        Wallet savedAdminWallet = walletRepository.save(adminWallet);
-        logger.info("✓ Admin wallet updated successfully. ID: {}, Balance: ₹{}", savedAdminWallet.getId(), savedAdminWallet.getBalance());
-        
-        WalletTransaction adminTransaction = new WalletTransaction(
-                adminWallet.getId(),
-                TransactionType.LISTING_FEE_CREDIT,
-                listingFee,
-                oldAdminBalance,
-                newAdminBalance,
-                "Listing fee received from auction created by user " + sellerId
-        );
-        adminTransaction.setReferenceId(auctionId);
-        WalletTransaction savedAdminTx = transactionRepository.save(adminTransaction);
-        logger.info("✓ Admin transaction saved. ID: {}, Type: LISTING_FEE_CREDIT, Amount: ₹{}", savedAdminTx.getId(), listingFee);
-        
-        logger.info("✓✓✓ LISTING FEE DEDUCTION COMPLETE ✓✓✓");
-        logger.info("Summary: ₹{} deducted from user {} and credited to admin {}", listingFee, sellerId, adminUserId);
-        logger.info("========== LISTING FEE DEDUCTION END ==========");
+        if (amount.compareTo(MAX_DEPOSIT) > 0) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "You can add up to ₹10,00,000 at a time");
+        }
+        return post(lockWallet(userId), TransactionType.DEPOSIT,
+                amount.setScale(2, RoundingMode.HALF_UP), "Wallet top-up", null);
     }
     
     /**
-     * Process auction payment (2.5% to admin, rest to seller)
+     * Balance the user can still promise, given what they have already committed elsewhere.
+     * Call inside a transaction: the wallet stays locked, so parallel bids are checked in turn.
      */
     @Transactional
-    public void processAuctionPayment(UUID winnerId, UUID sellerId, BigDecimal winningAmount, 
-                                     UUID auctionId, UUID adminUserId) {
-        BigDecimal processingFee = winningAmount.multiply(PROCESSING_FEE_PERCENTAGE);
-        BigDecimal sellerPayout = winningAmount.subtract(processingFee);
+    public BigDecimal lockAvailableBalance(UUID userId, BigDecimal committed) {
+        return lockWallet(userId).getBalance().subtract(committed);
+    }
+    
+    public BigDecimal listingFeeFor(BigDecimal startingPrice) {
+        return startingPrice.compareTo(PRICE_THRESHOLD) < 0 ? LISTING_FEE_LOW : LISTING_FEE_HIGH;
+    }
+    
+    /**
+     * Move the listing fee from the seller to the admin when an auction goes live
+     */
+    @Transactional
+    public void deductListingFee(UUID sellerId, BigDecimal startingPrice, UUID auctionId, UUID adminUserId) {
+        BigDecimal fee = listingFeeFor(startingPrice);
+        Map<UUID, Wallet> wallets = lockInOrder(sellerId, adminUserId);
         
-        // Deduct from winner
-        Wallet winnerWallet = getOrCreateWallet(winnerId);
-        if (winnerWallet.getBalance().compareTo(winningAmount) < 0) {
-            throw new RuntimeException("Insufficient balance to complete payment");
+        Wallet seller = wallets.get(sellerId);
+        if (seller.getBalance().compareTo(fee) < 0) {
+            throw new InsufficientFundsException("The seller needs ₹" + fee + " for the listing fee but has ₹"
+                    + seller.getBalance());
         }
+        post(seller, TransactionType.LISTING_FEE, fee.negate(), "Listing fee", auctionId);
+        post(wallets.get(adminUserId), TransactionType.LISTING_FEE_CREDIT, fee, "Listing fee received", auctionId);
+        logger.info("Listing fee of {} moved from seller {} for auction {}", fee, sellerId, auctionId);
+    }
+    
+    /**
+     * Settle a finished auction: the winner pays, the platform keeps 2.5%, the seller gets the rest.
+     *
+     * @return false, with nothing changed, when the winner cannot cover the price
+     */
+    @Transactional
+    public boolean settleAuction(UUID winnerId, UUID sellerId, BigDecimal amount, UUID auctionId, UUID adminUserId) {
+        Map<UUID, Wallet> wallets = lockInOrder(winnerId, sellerId, adminUserId);
+        Wallet winner = wallets.get(winnerId);
+        if (winner.getBalance().compareTo(amount) < 0) {
+            return false;
+        }
+        BigDecimal fee = amount.multiply(PROCESSING_FEE_PERCENTAGE).setScale(2, RoundingMode.HALF_UP);
         
-        BigDecimal oldWinnerBalance = winnerWallet.getBalance();
-        BigDecimal newWinnerBalance = oldWinnerBalance.subtract(winningAmount);
-        winnerWallet.setBalance(newWinnerBalance);
-        walletRepository.save(winnerWallet);
-        
-        WalletTransaction winnerTransaction = new WalletTransaction(
-                winnerWallet.getId(),
-                TransactionType.AUCTION_PAYOUT,
-                winningAmount,
-                oldWinnerBalance,
-                newWinnerBalance,
-                "Payment for won auction"
-        );
-        winnerTransaction.setReferenceId(auctionId);
-        transactionRepository.save(winnerTransaction);
-        
-        // Add processing fee to admin
-        Wallet adminWallet = getOrCreateWallet(adminUserId);
-        BigDecimal oldAdminBalance = adminWallet.getBalance();
-        BigDecimal newAdminBalance = oldAdminBalance.add(processingFee);
-        adminWallet.setBalance(newAdminBalance);
-        walletRepository.save(adminWallet);
-        
-        WalletTransaction adminTransaction = new WalletTransaction(
-                adminWallet.getId(),
-                TransactionType.PROCESSING_FEE,
-                processingFee,
-                oldAdminBalance,
-                newAdminBalance,
-                "Processing fee (2.5%) from auction"
-        );
-        adminTransaction.setReferenceId(auctionId);
-        transactionRepository.save(adminTransaction);
-        
-        // Add payout to seller
-        Wallet sellerWallet = getOrCreateWallet(sellerId);
-        BigDecimal oldSellerBalance = sellerWallet.getBalance();
-        BigDecimal newSellerBalance = oldSellerBalance.add(sellerPayout);
-        sellerWallet.setBalance(newSellerBalance);
-        walletRepository.save(sellerWallet);
-        
-        WalletTransaction sellerTransaction = new WalletTransaction(
-                sellerWallet.getId(),
-                TransactionType.AUCTION_PAYOUT,
-                sellerPayout,
-                oldSellerBalance,
-                newSellerBalance,
-                "Payout from sold auction (after 2.5% fee)"
-        );
-        sellerTransaction.setReferenceId(auctionId);
-        transactionRepository.save(sellerTransaction);
-        
-        logger.info("Auction payment processed: ₹{} from winner, ₹{} fee to admin, ₹{} to seller", 
-                    winningAmount, processingFee, sellerPayout);
+        post(winner, TransactionType.AUCTION_PAYOUT, amount.negate(), "Payment for won auction", auctionId);
+        if (fee.signum() > 0) {
+            post(wallets.get(adminUserId), TransactionType.PROCESSING_FEE, fee,
+                    "Processing fee (2.5%) from auction", auctionId);
+        }
+        post(wallets.get(sellerId), TransactionType.AUCTION_PAYOUT, amount.subtract(fee),
+                "Payout from sold auction (after 2.5% fee)", auctionId);
+        logger.info("Auction {} settled: {} paid, {} fee", auctionId, amount, fee);
+        return true;
+    }
+    
+    /** Always lock in the same order so two settlements cannot wait on each other forever. */
+    private Map<UUID, Wallet> lockInOrder(UUID... userIds) {
+        Map<UUID, Wallet> wallets = new HashMap<>();
+        Arrays.stream(userIds).distinct().sorted().forEach(id -> wallets.put(id, lockWallet(id)));
+        return wallets;
     }
     
     /**
      * Get user transaction history
      */
     public List<WalletTransactionResponse> getUserTransactions(UUID userId) {
-        Wallet wallet = getWalletByUserId(userId);
+        Wallet wallet = getOrCreateWallet(userId);
         List<WalletTransaction> transactions = transactionRepository.findByWalletIdOrderByCreatedAtDesc(wallet.getId());
         return transactions.stream().map(this::convertToResponse).collect(Collectors.toList());
     }
@@ -255,7 +191,7 @@ public class WalletService {
      * Get user transaction history (paginated)
      */
     public Page<WalletTransactionResponse> getUserTransactionsPaginated(UUID userId, Pageable pageable) {
-        Wallet wallet = getWalletByUserId(userId);
+        Wallet wallet = getOrCreateWallet(userId);
         Page<WalletTransaction> transactions = transactionRepository.findByWalletIdOrderByCreatedAtDesc(wallet.getId(), pageable);
         return transactions.map(this::convertToResponse);
     }
@@ -298,8 +234,7 @@ public class WalletService {
      * Get transactions by user ID (admin)
      */
     public List<WalletTransactionResponse> getTransactionsByUserId(UUID userId) {
-        Wallet wallet = walletRepository.findByUserId(userId)
-                .orElseThrow(() -> new RuntimeException("Wallet not found for user"));
+        Wallet wallet = getOrCreateWallet(userId);
         List<WalletTransaction> transactions = transactionRepository.findByWalletIdOrderByCreatedAtDesc(wallet.getId());
         return transactions.stream().map(this::convertToResponse).collect(Collectors.toList());
     }

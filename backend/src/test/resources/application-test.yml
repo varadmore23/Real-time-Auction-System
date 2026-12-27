@@ -1,0 +1,21 @@
+# Tests run without Redis and without peers; both are optional at runtime.
+spring:
+  data:
+    redis:
+      port: 1
+      timeout: 200ms
+
+app:
+  admin:
+    email: boss@example.com
+  server:
+    rmi:
+      port: 21101
+    peers: ""
+
+file:
+  upload-dir: target/test-uploads
+
+logging:
+  file:
+    name: target/test.log

@@ -1,39 +1,72 @@
 package com.auction.system.service;
 
-import com.auction.system.rmi.CoordinatorService;
+import com.auction.system.dto.BidWithBidderName;
+import com.auction.system.exception.ApiException;
+import com.auction.system.exception.BidRejectedException;
+import com.auction.system.exception.InsufficientFundsException;
 import com.auction.system.model.Auction;
 import com.auction.system.model.Bid;
-import com.auction.system.model.User;
-import com.auction.system.model.FailedBid;
 import com.auction.system.model.BidAlert;
+import com.auction.system.model.FailedBid;
+import com.auction.system.model.User;
+import com.auction.system.realtime.RealtimeBroadcaster;
 import com.auction.system.repository.AuctionRepository;
-import com.auction.system.repository.BidRepository;
-import com.auction.system.repository.UserRepository;
-import com.auction.system.repository.FailedBidRepository;
 import com.auction.system.repository.BidAlertRepository;
+import com.auction.system.repository.BidRepository;
+import com.auction.system.repository.FailedBidRepository;
+import com.auction.system.repository.UserRepository;
+import com.auction.system.rmi.CoordinatorService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.domain.Sort;
 import org.springframework.data.redis.core.RedisTemplate;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
+import org.springframework.http.HttpStatus;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+import java.util.stream.Collectors;
 
 /**
- * Service for managing auctions and bids
+ * Service for managing auctions and bids.
+ *
+ * Every change to an auction happens in one short transaction that holds the auction's
+ * row lock, so the three nodes cannot accept conflicting bids or settle an auction twice.
+ * Notifications, replication and bookkeeping run after that transaction commits.
  */
 @Service
 public class AuctionService {
     
     private static final Logger logger = LoggerFactory.getLogger(AuctionService.class);
+    
+    private static final String BID_LOCK_PREFIX = "bid_lock:";
+    private static final String AUCTION_CACHE_PREFIX = "auction:";
+    private static final Duration LOCK_TTL = Duration.ofSeconds(30);
+    private static final long LOCK_WAIT_MS = 2000;
+    private static final BigDecimal MAX_INCREMENT = new BigDecimal("1000");
+    
+    /** Delete the lock only if it is still ours; it may have expired and been taken by another node. */
+    private static final DefaultRedisScript<Long> RELEASE_LOCK = new DefaultRedisScript<>(
+            "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
+            Long.class);
     
     @Autowired
     private AuctionRepository auctionRepository;
@@ -54,598 +87,524 @@ public class AuctionService {
     private RedisTemplate<String, Object> redisTemplate;
     
     @Autowired
+    private StringRedisTemplate stringRedisTemplate;
+    
+    @Autowired
     private DistributedCoordinatorService coordinatorService;
     
     @Autowired
-    private com.auction.system.websocket.AuctionWebSocketHandler webSocketHandler;
+    private LamportClockService lamportClockService;
     
     @Autowired
-    private com.auction.system.service.ImageAnalysisService imageAnalysisService;
+    private RealtimeBroadcaster broadcaster;
     
     @Autowired
-    private com.auction.system.service.WalletService walletService;
+    private ImageAnalysisService imageAnalysisService;
     
     @Autowired
-    private UserRepository adminUserRepository;
+    private WalletService walletService;
     
-    private static final String BID_LOCK_PREFIX = "bid_lock:";
-    private static final String AUCTION_CACHE_PREFIX = "auction:";
-    private static final int LOCK_TIMEOUT = 30; // seconds
+    @Autowired
+    private UserMessageService userMessageService;
+    
+    private TransactionTemplate transactions;
+    
+    @Autowired
+    void setTransactionManager(PlatformTransactionManager transactionManager) {
+        this.transactions = new TransactionTemplate(transactionManager);
+    }
+    
+    // ========== LISTING ==========
     
     /**
-     * Create a new auction
+     * Create a new auction. It stays PENDING until its image is approved and the listing fee is paid.
      */
-    @Transactional
     public Auction createAuction(Auction auction) {
-        try {
-            // Check if seller is admin - prevent admin from creating auctions
-            User seller = userRepository.findById(auction.getSellerId()).orElse(null);
-            if (seller != null && "admin".equalsIgnoreCase(seller.getUsername())) {
-                throw new RuntimeException("Admin cannot create auctions");
-            }
-            
-            // Check if seller is banned or suspended
-            if (seller != null && !seller.canPerformActions()) {
-                String reason = "BANNED".equals(seller.getStatus()) ? "User is banned" : "User is suspended";
-                throw new RuntimeException(reason);
-            }
-            
-            auction.setId(UUID.randomUUID());
-            auction.setCreatedAt(LocalDateTime.now());
-            auction.setUpdatedAt(LocalDateTime.now());
-            
-            // Set initial status to PENDING - listing fee will be charged when admin approves
-            auction.setStatus("PENDING");
-            auction.setImageValidationStatus("pending");
-            
-            Auction savedAuction = auctionRepository.save(auction);
-            
-            // Trigger image analysis asynchronously if image URL exists
-            if (savedAuction.getImageUrl() != null && !savedAuction.getImageUrl().isEmpty()) {
-                imageAnalysisService.analyzeAuctionImage(savedAuction.getId());
-            } else {
-                // No image: auto-approve (for backward compatibility)
-                savedAuction.setImageValidationStatus("approved");
-                savedAuction.setStatus("ACTIVE");
-                auctionRepository.save(savedAuction);
-            }
-            
-            // Cache the auction
-            cacheAuction(savedAuction);
-            
-            // Replicate to other servers
-            replicateAuctionCreation(savedAuction);
-            
-            logger.info("Created auction: {}", savedAuction.getId());
-            return savedAuction;
-            
-        } catch (Exception e) {
-            logger.error("Failed to create auction", e);
-            throw new RuntimeException("Failed to create auction: " + e.getMessage(), e);
+        User seller = userRepository.findById(auction.getSellerId())
+                .orElseThrow(() -> new ApiException(HttpStatus.BAD_REQUEST, "Seller not found"));
+        if (seller.isAdmin()) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "Admin cannot create auctions");
         }
+        if (!seller.canPerformActions()) {
+            throw new ApiException(HttpStatus.FORBIDDEN, blockedReason(seller));
+        }
+        
+        LocalDateTime now = LocalDateTime.now();
+        auction.setId(UUID.randomUUID());
+        auction.setCreatedAt(now);
+        auction.setUpdatedAt(now);
+        auction.setStatus("PENDING");
+        auction.setImageValidationStatus("pending");
+        // Saved (and committed) before the analysis starts, which reads it from another thread
+        Auction saved = auctionRepository.save(auction);
+        
+        cacheAuction(saved);
+        replicateAuctionCreation(saved);
+        logger.info("Created auction: {}", saved.getId());
+        
+        imageAnalysisService.analyzeAuctionImage(saved.getId());
+        return saved;
     }
     
     /**
-     * Place a bid with distributed locking
+     * Put a pending auction live and charge its listing fee, together or not at all.
+     *
+     * @param reviewerId the admin who approved it, or null for the automatic image check
+     * @throws InsufficientFundsException when the seller cannot pay; the auction stays pending
      */
-    @Transactional
-    public Bid placeBid(String auctionId, String bidderId, BigDecimal amount, int logicalTimestamp) {
-        String lockKey = BID_LOCK_PREFIX + auctionId;
-        RuntimeException error = null;
+    public Auction approveListing(UUID auctionId, UUID reviewerId, String notes) {
+        User admin = userRepository.findByUsername(User.ADMIN_USERNAME)
+                .orElseThrow(() -> new ApiException(HttpStatus.CONFLICT, "There is no admin account to receive the listing fee"));
         
-        try {
-            // Try to acquire distributed lock (non-blocking, Redis optional)
-            acquireLock(lockKey);
-            
-            // Validate auction
-            Auction auction = getAuction(auctionId);
-            if (auction == null) {
-                error = new RuntimeException("Auction not found: " + auctionId);
-                trackFailedBid(auctionId, bidderId, amount, "Auction not found", "VALIDATION_ERROR", logicalTimestamp);
-                throw error;
-            }
-            
-            // Auction Safety Lock: Block bidding if auction is flagged AND seller is unverified
-            if (auction.getIsFlagged() != null && auction.getIsFlagged()) {
-                User seller = userRepository.findById(auction.getSellerId()).orElse(null);
-                if (seller != null && (seller.getIsVerifiedSeller() == null || !seller.getIsVerifiedSeller())) {
-                    String safetyMessage = "This auction has been flagged and the seller is unverified. Bidding is temporarily disabled for safety.";
-                    error = new RuntimeException(safetyMessage);
-                    trackFailedBid(auctionId, bidderId, amount, safetyMessage, "AUCTION_SAFETY_LOCK", logicalTimestamp);
-                    throw error;
+        Auction approved = modify(auctionId, auction -> {
+            if ("PENDING".equals(auction.getStatus())) {
+                if (!auction.getEndTime().isAfter(LocalDateTime.now())) {
+                    throw new ApiException(HttpStatus.CONFLICT, "This auction's end time has already passed, so it cannot go live");
                 }
+                walletService.deductListingFee(auction.getSellerId(), auction.getStartingPrice(), auctionId, admin.getId());
+                auction.setStatus("ACTIVE");
             }
-            
-            // Check if auction is locked (high load protection)
-            if (auction.isLocked()) {
-                error = new RuntimeException("Auction is temporarily locked due to high load. Please try again in a few seconds.");
-                trackFailedBid(auctionId, bidderId, amount, error.getMessage(), "AUCTION_LOCKED", logicalTimestamp);
-                throw error;
+            auction.setImageValidationStatus("approved");
+            auction.setValidatedAt(LocalDateTime.now());
+            auction.setValidatedByAdminId(reviewerId);
+            if (notes != null && !notes.isBlank()) {
+                auction.setImageValidationNotes(notes);
             }
-            
-            if (!"ACTIVE".equals(auction.getStatus())) {
-                error = new RuntimeException("Auction is not active: " + auctionId);
-                trackFailedBid(auctionId, bidderId, amount, error.getMessage(), "AUCTION_INACTIVE", logicalTimestamp);
-                throw error;
-            }
-            
-            // Block bidding on auctions with rejected images
-            if ("rejected".equals(auction.getImageValidationStatus())) {
-                error = new RuntimeException("This auction's image has been rejected. Bidding is disabled.");
-                trackFailedBid(auctionId, bidderId, amount, error.getMessage(), "IMAGE_REJECTED", logicalTimestamp);
-                throw error;
-            }
-            
-            // Block bidding on auctions with pending image validation (unless auto-approved)
-            if ("pending".equals(auction.getImageValidationStatus()) && !auction.isImageApproved()) {
-                error = new RuntimeException("This auction's image is under review. Bidding will be enabled after approval.");
-                trackFailedBid(auctionId, bidderId, amount, error.getMessage(), "IMAGE_PENDING", logicalTimestamp);
-                throw error;
-            }
-            
-            if (LocalDateTime.now().isAfter(auction.getEndTime())) {
-                error = new RuntimeException("Auction has ended: " + auctionId);
-                trackFailedBid(auctionId, bidderId, amount, error.getMessage(), "AUCTION_ENDED", logicalTimestamp);
-                throw error;
-            }
-            
-            // Validate bidder
-            UUID bidderUUID = UUID.fromString(bidderId);
-            User bidder = userRepository.findById(bidderUUID).orElse(null);
-            if (bidder == null) {
-                error = new RuntimeException("Bidder not found: " + bidderId);
-                trackFailedBid(auctionId, bidderId, amount, error.getMessage(), "USER_NOT_FOUND", logicalTimestamp);
-                throw error;
-            }
-            
-            // Check if user is banned or suspended
-            if (!bidder.canPerformActions()) {
-                String reason = "BANNED".equals(bidder.getStatus()) ? "User is banned" : "User is suspended";
-                error = new RuntimeException(reason);
-                trackFailedBid(auctionId, bidderId, amount, reason, "USER_SUSPENDED", logicalTimestamp);
-                throw error;
-            }
-            
-            // Check if bidder is admin (prevent admin from bidding)
-            if ("admin".equalsIgnoreCase(bidder.getUsername())) {
-                error = new RuntimeException("Admin cannot place bids on auctions");
-                trackFailedBid(auctionId, bidderId, amount, "Admin cannot bid", "ADMIN_BID", logicalTimestamp);
-                throw error;
-            }
-            
-            // Validate bidder is not the auction creator
-            if (bidderUUID.equals(auction.getSellerId())) {
-                error = new RuntimeException("Auction creator cannot bid on their own auction");
-                trackFailedBid(auctionId, bidderId, amount, error.getMessage(), "CREATOR_BID", logicalTimestamp);
-                throw error;
-            }
-            
-            // Validate bid amount
-            if (amount.compareTo(auction.getCurrentPrice()) <= 0) {
-                error = new RuntimeException("Bid amount must be higher than current price");
-                trackFailedBid(auctionId, bidderId, amount, error.getMessage(), "VALIDATION_ERROR", logicalTimestamp);
-                throw error;
-            }
-            
-            // Validate bid amount doesn't exceed maximum increment (1000)
-            BigDecimal maxAllowedBid = auction.getCurrentPrice().add(new BigDecimal("1000"));
-            if (amount.compareTo(maxAllowedBid) > 0) {
-                error = new RuntimeException("Bid amount cannot exceed $" + maxAllowedBid + " (maximum increment of $1000)");
-                trackFailedBid(auctionId, bidderId, amount, error.getMessage(), "VALIDATION_ERROR", logicalTimestamp);
-                throw error;
-            }
-            
-            // Check for suspicious bid patterns before placing bid
-            checkSuspiciousBidActivity(auctionId, bidderId, amount, auction.getCurrentPrice());
-            
-            // Create bid
-            Bid bid = new Bid();
-            bid.setId(UUID.randomUUID());
-            bid.setAuctionId(UUID.fromString(auctionId));
-            bid.setBidderId(bidderUUID);
-            bid.setAmount(amount);
-            bid.setTimestamp(LocalDateTime.now());
-            bid.setLogicalTimestamp(logicalTimestamp);
-            bid.setServerId(coordinatorService.getServerId());
-            
-            // Save bid
-            Bid savedBid = bidRepository.save(bid);
-            
-            // Update auction current price
-            auction.setCurrentPrice(amount);
+        });
+        
+        message(approved.getSellerId(), reviewerId, approved.getId(), "IMAGE_APPROVED",
+                "Your auction is live", "\"" + approved.getTitle() + "\" passed review and is now open for bids.", "ACCEPTED");
+        return approved;
+    }
+    
+    /**
+     * Change an auction while holding its lock, then tell everyone watching.
+     */
+    public Auction modify(UUID auctionId, Consumer<Auction> change) {
+        Auction updated = transactions.execute(status -> {
+            Auction auction = lock(auctionId);
+            change.accept(auction);
             auction.setUpdatedAt(LocalDateTime.now());
-            auctionRepository.save(auction);
-            
-            // Update cache (optional, non-blocking)
-            try {
-                cacheAuction(auction);
-            } catch (Exception e) {
-                logger.warn("Failed to cache auction, continuing: {}", e.getMessage());
-            }
-            
-            // Replicate bid to other servers
-            replicateBidCreation(savedBid);
-            
-            logger.info("Placed bid: {} on auction: {} for amount: {} by bidder: {}", 
-                       savedBid.getId(), auctionId, amount, bidderId);
-            
-            return savedBid;
-            
-        } catch (RuntimeException e) {
-            // Re-throw if it's our tracked error
-            if (error != null && error == e) {
-                throw e;
-            }
-            // Otherwise track and re-throw
-            trackFailedBid(auctionId, bidderId, amount, e.getMessage(), "SYSTEM_ERROR", logicalTimestamp);
+            return auctionRepository.save(auction);
+        });
+        announceUpdate(updated);
+        return updated;
+    }
+    
+    // ========== BIDDING ==========
+    
+    /**
+     * Place a bid
+     */
+    public Bid placeBid(String auctionId, String bidderId, BigDecimal requestedAmount, int logicalTimestamp) {
+        UUID auctionUuid = parseId(auctionId, "Auction not found");
+        UUID bidderUuid = parseId(bidderId, "Bidder not found");
+        BigDecimal amount = requestedAmount.setScale(2, RoundingMode.HALF_UP);
+        
+        String lockKey = BID_LOCK_PREFIX + auctionUuid;
+        String lockToken = acquireLock(lockKey);
+        AcceptedBid accepted;
+        try {
+            accepted = transactions.execute(status -> acceptBid(auctionUuid, bidderUuid, amount, logicalTimestamp));
+        } catch (BidRejectedException e) {
+            // The transaction is over, so this record survives its rollback
+            recordFailedBid(auctionUuid, bidderUuid, amount, e, logicalTimestamp);
             throw e;
         } finally {
-            // Release lock
-            releaseLock(lockKey);
+            releaseLock(lockKey, lockToken);
         }
+        
+        Bid bid = accepted.bid();
+        logger.info("Bid {} of {} accepted on auction {}", bid.getId(), amount, auctionUuid);
+        
+        cacheAuction(accepted.auction());
+        replicateBidCreation(bid);
+        broadcaster.auctionEvent("BID_UPDATE", auctionUuid, logicalTimestamp, Map.of(
+                "bid", toResponse(bid, accepted.bidderName()),
+                "currentPrice", amount,
+                "auctionTitle", accepted.auction().getTitle()));
+        if (accepted.previousLeader() != null && !accepted.previousLeader().equals(bidderUuid)) {
+            broadcaster.toUser(accepted.previousLeader(), Map.of(
+                    "type", "OUTBID",
+                    "auctionId", auctionUuid.toString(),
+                    "auctionTitle", accepted.auction().getTitle(),
+                    "currentPrice", amount,
+                    "message", "You've been outbid on " + accepted.auction().getTitle()));
+        }
+        checkSuspiciousBidActivity(auctionUuid, bidderUuid, amount, accepted.previousPrice());
+        return bid;
     }
     
-    /**
-     * Track failed bid attempt
-     */
-    private void trackFailedBid(String auctionId, String bidderId, BigDecimal amount, 
-                               String errorMessage, String errorType, int logicalTimestamp) {
+    private record AcceptedBid(Bid bid, Auction auction, String bidderName, BigDecimal previousPrice, UUID previousLeader) {
+    }
+    
+    /** Checks every rule and stores the bid. Runs inside a transaction holding the auction's lock. */
+    private AcceptedBid acceptBid(UUID auctionId, UUID bidderId, BigDecimal amount, int logicalTimestamp) {
+        Auction auction = auctionRepository.findByIdForUpdate(auctionId)
+                .orElseThrow(() -> new BidRejectedException("VALIDATION_ERROR", "Auction not found"));
+        
+        // Auction Safety Lock: no bidding while an auction is flagged and its seller is unverified
+        if (Boolean.TRUE.equals(auction.getIsFlagged())) {
+            boolean verified = userRepository.findById(auction.getSellerId())
+                    .map(seller -> Boolean.TRUE.equals(seller.getIsVerifiedSeller())).orElse(false);
+            if (!verified) {
+                throw new BidRejectedException("AUCTION_SAFETY_LOCK",
+                        "This auction has been flagged and the seller is unverified. Bidding is paused for safety.");
+            }
+        }
+        if (auction.isLocked()) {
+            throw new BidRejectedException("AUCTION_LOCKED", "This auction is very busy. Try again in a few seconds.");
+        }
+        if ("rejected".equals(auction.getImageValidationStatus())) {
+            throw new BidRejectedException("IMAGE_REJECTED", "This auction's image was rejected, so bidding is closed.");
+        }
+        if ("PENDING".equals(auction.getStatus())) {
+            throw new BidRejectedException("IMAGE_PENDING", "This auction is still under review. Bidding opens once it is approved.");
+        }
+        if (!"ACTIVE".equals(auction.getStatus()) || !LocalDateTime.now().isBefore(auction.getEndTime())) {
+            throw new BidRejectedException("AUCTION_ENDED", "This auction has ended");
+        }
+        
+        User bidder = userRepository.findById(bidderId)
+                .orElseThrow(() -> new BidRejectedException("USER_NOT_FOUND", "Bidder not found"));
+        if (!bidder.canPerformActions()) {
+            throw new BidRejectedException("USER_SUSPENDED", blockedReason(bidder));
+        }
+        if (bidder.isAdmin()) {
+            throw new BidRejectedException("ADMIN_BID", "Admin cannot place bids on auctions");
+        }
+        if (bidderId.equals(auction.getSellerId())) {
+            throw new BidRejectedException("CREATOR_BID", "You cannot bid on your own auction");
+        }
+        
+        BigDecimal currentPrice = auction.getCurrentPrice();
+        if (amount.compareTo(currentPrice) <= 0) {
+            throw new BidRejectedException("VALIDATION_ERROR", "Bid must be higher than the current price of ₹" + currentPrice);
+        }
+        BigDecimal highestAllowed = currentPrice.add(MAX_INCREMENT);
+        if (amount.compareTo(highestAllowed) > 0) {
+            throw new BidRejectedException("VALIDATION_ERROR",
+                    "Bid cannot be more than ₹1000 above the current price (₹" + highestAllowed + " at most)");
+        }
+        
+        BigDecimal available = walletService.lockAvailableBalance(
+                bidderId, auctionRepository.sumLeadingBids(bidderId, auctionId));
+        if (available.compareTo(amount) < 0) {
+            throw new BidRejectedException("INSUFFICIENT_FUNDS",
+                    "You have ₹" + available.max(BigDecimal.ZERO) + " available after your other leading bids. Add funds to bid ₹" + amount + ".");
+        }
+        
+        UUID previousLeader = bidRepository.findFirstByAuctionIdOrderByAmountDesc(auctionId)
+                .map(Bid::getBidderId).orElse(null);
+        
+        Bid bid = new Bid();
+        bid.setId(UUID.randomUUID());
+        bid.setAuctionId(auctionId);
+        bid.setBidderId(bidderId);
+        bid.setAmount(amount);
+        bid.setTimestamp(LocalDateTime.now());
+        bid.setLogicalTimestamp(logicalTimestamp);
+        bid.setServerId(coordinatorService.getServerId());
+        Bid saved = bidRepository.save(bid);
+        
+        auction.setCurrentPrice(amount);
+        auction.setUpdatedAt(LocalDateTime.now());
+        auctionRepository.save(auction);
+        return new AcceptedBid(saved, auction, bidder.getUsername(), currentPrice, previousLeader);
+    }
+    
+    private void recordFailedBid(UUID auctionId, UUID bidderId, BigDecimal amount, BidRejectedException reason, int logicalTimestamp) {
         try {
             FailedBid failedBid = new FailedBid();
-            failedBid.setAuctionId(auctionId != null ? UUID.fromString(auctionId) : null);
-            failedBid.setBidderId(bidderId != null ? UUID.fromString(bidderId) : null);
+            // The columns are foreign keys, so an unknown id is left out
+            failedBid.setAuctionId(auctionRepository.existsById(auctionId) ? auctionId : null);
+            failedBid.setBidderId(userRepository.existsById(bidderId) ? bidderId : null);
             failedBid.setAmount(amount);
-            failedBid.setErrorMessage(errorMessage);
-            failedBid.setErrorType(errorType);
+            failedBid.setErrorMessage(reason.getMessage());
+            failedBid.setErrorType(reason.getType());
             failedBid.setServerId(coordinatorService.getServerId());
             failedBid.setLogicalTimestamp(logicalTimestamp);
             failedBidRepository.save(failedBid);
-            logger.debug("Tracked failed bid: {} - {}", errorType, errorMessage);
         } catch (Exception e) {
-            logger.error("Failed to track failed bid", e);
+            logger.error("Could not record the failed bid", e);
         }
     }
     
     /**
-     * Check for suspicious bid activity and create alerts
+     * Raise alerts for admins. Runs after the bid is stored and never affects it.
      */
-    private void checkSuspiciousBidActivity(String auctionId, String bidderId, BigDecimal amount, BigDecimal currentPrice) {
+    private void checkSuspiciousBidActivity(UUID auctionId, UUID bidderId, BigDecimal amount, BigDecimal previousPrice) {
         try {
-            UUID bidderUUID = UUID.fromString(bidderId);
-            LocalDateTime recentTime = LocalDateTime.now().minusMinutes(5);
+            // Includes the bid that was just placed
+            List<Bid> recent = new ArrayList<>(bidRepository.findByAuctionIdAndBidderIdAndTimestampAfter(
+                    auctionId, bidderId, LocalDateTime.now().minusMinutes(5)));
+            recent.sort(Comparator.comparing(Bid::getAmount));
             
-            // Get recent bids by this bidder on this auction
-            List<Bid> recentBids = bidRepository.findByAuctionIdAndBidderIdAndTimestampAfter(
-                UUID.fromString(auctionId), bidderUUID, recentTime);
-            
-            // Check for rapid bidding (more than 5 bids in 5 minutes)
-            if (recentBids.size() >= 5) {
+            if (recent.size() > 5) {
                 createBidAlert(auctionId, bidderId, "RAPID_BIDDING", BidAlert.Severity.MEDIUM,
-                    "User has placed " + (recentBids.size() + 1) + " bids in the last 5 minutes");
+                        "Placed " + recent.size() + " bids in the last 5 minutes");
             }
             
-            // Check for large bid fluctuation (more than 50% increase)
-            if (currentPrice.compareTo(BigDecimal.ZERO) > 0) {
-                BigDecimal percentageIncrease = amount.subtract(currentPrice)
-                    .divide(currentPrice, 2, java.math.RoundingMode.HALF_UP)
-                    .multiply(new BigDecimal("100"));
-                
-                if (percentageIncrease.compareTo(new BigDecimal("50")) > 0) {
+            if (previousPrice.signum() > 0) {
+                BigDecimal increase = amount.subtract(previousPrice)
+                        .multiply(new BigDecimal("100"))
+                        .divide(previousPrice, 0, RoundingMode.HALF_UP);
+                if (increase.compareTo(new BigDecimal("50")) > 0) {
                     createBidAlert(auctionId, bidderId, "LARGE_FLUCTUATION", BidAlert.Severity.HIGH,
-                        "Bid amount increased by " + percentageIncrease + "% from current price");
+                            "Raised the price by " + increase + "% in one bid");
                 }
             }
             
-            // Check for auto-bidding pattern (bids at exact increments)
-            if (recentBids.size() >= 3) {
-                boolean isAutoBidding = true;
-                BigDecimal firstIncrement = recentBids.get(0).getAmount().subtract(currentPrice);
-                for (int i = 1; i < recentBids.size(); i++) {
-                    BigDecimal increment = recentBids.get(i).getAmount().subtract(recentBids.get(i-1).getAmount());
-                    if (!increment.equals(firstIncrement)) {
-                        isAutoBidding = false;
-                        break;
-                    }
+            if (recent.size() >= 4) {
+                BigDecimal step = recent.get(1).getAmount().subtract(recent.get(0).getAmount());
+                boolean sameStep = true;
+                for (int i = 2; i < recent.size() && sameStep; i++) {
+                    sameStep = recent.get(i).getAmount().subtract(recent.get(i - 1).getAmount()).compareTo(step) == 0;
                 }
-                
-                if (isAutoBidding) {
+                if (sameStep) {
                     createBidAlert(auctionId, bidderId, "AUTO_BIDDING", BidAlert.Severity.MEDIUM,
-                        "Detected potential auto-bidding pattern: consistent bid increments");
+                            "Bids keep rising by exactly ₹" + step + ", which may be automated");
                 }
             }
-            
         } catch (Exception e) {
             logger.error("Failed to check suspicious bid activity", e);
         }
     }
     
-    /**
-     * Create a bid alert
-     */
-    private void createBidAlert(String auctionId, String bidderId, String alertType, 
-                               BidAlert.Severity severity, String message) {
-        try {
-            BidAlert alert = new BidAlert();
-            alert.setAuctionId(UUID.fromString(auctionId));
-            alert.setBidderId(UUID.fromString(bidderId));
-            alert.setAlertType(alertType);
-            alert.setSeverity(severity);
-            alert.setMessage(message);
-            bidAlertRepository.save(alert);
-            logger.warn("Bid alert created: {} - {} ({})", alertType, message, severity);
-        } catch (Exception e) {
-            logger.error("Failed to create bid alert", e);
-        }
+    private void createBidAlert(UUID auctionId, UUID bidderId, String type, BidAlert.Severity severity, String text) {
+        BidAlert alert = new BidAlert();
+        alert.setAuctionId(auctionId);
+        alert.setBidderId(bidderId);
+        alert.setAlertType(type);
+        alert.setSeverity(severity);
+        alert.setMessage(text);
+        bidAlertRepository.save(alert);
+        logger.warn("Bid alert: {} - {} ({})", type, text, severity);
     }
     
-    /**
-     * Lock auction for high load protection (10 seconds)
-     */
-    @Transactional
-    public void lockAuctionForHighLoad(String auctionId) {
-        try {
-            Auction auction = auctionRepository.findById(UUID.fromString(auctionId)).orElse(null);
-            if (auction != null && auction.getStatus().equals("ACTIVE")) {
-                auction.setLockedUntil(LocalDateTime.now().plusSeconds(10));
-                auctionRepository.save(auction);
-                logger.info("Locked auction {} for high load protection", auctionId);
-            }
-        } catch (Exception e) {
-            logger.error("Failed to lock auction for high load", e);
-        }
-    }
+    // ========== READING ==========
     
     /**
-     * Get auction by ID (with cache fallback)
+     * Get auction by ID, or null when there is none
      */
     public Auction getAuction(String auctionId) {
         try {
-            logger.info("Getting auction with ID: {}", auctionId);
-            
-            // Load directly from database (Redis temporarily disabled)
-            logger.info("Loading auction from database: {}", auctionId);
-            Auction auction = auctionRepository.findById(UUID.fromString(auctionId)).orElse(null);
-            if (auction != null) {
-                logger.info("Found auction in database: {}", auctionId);
-            } else {
-                logger.warn("Auction not found in database: {}", auctionId);
-            }
-            
-            return auction;
-            
-        } catch (Exception e) {
-            logger.error("Failed to get auction: {}", auctionId, e);
+            return auctionRepository.findById(UUID.fromString(auctionId)).orElse(null);
+        } catch (IllegalArgumentException e) {
             return null;
         }
     }
     
-    /**
-     * Get all auctions - automatically check and update expired auctions
-     */
     public List<Auction> getAllAuctions() {
-        try {
-            List<Auction> auctions = auctionRepository.findAll();
-            LocalDateTime now = LocalDateTime.now();
-            
-            // Check and update expired auctions
-            boolean updated = false;
-            for (Auction auction : auctions) {
-                if ("ACTIVE".equals(auction.getStatus()) && now.isAfter(auction.getEndTime())) {
-                    logger.info("Auto-updating expired auction status: {}", auction.getId());
-                    auction.setStatus("ENDED");
-                    auction.setUpdatedAt(now);
-                    declareWinner(auction);
-                    updated = true;
-                }
-            }
-            
-            // Save updates if any
-            if (updated) {
-                auctionRepository.saveAll(auctions);
-            }
-            
-            return auctions;
-        } catch (Exception e) {
-            logger.error("Failed to get all auctions", e);
-            return List.of();
-        }
+        return auctionRepository.findAll(Sort.by(Sort.Direction.DESC, "createdAt"));
     }
     
     /**
-     * Get active auctions - filters out expired auctions
+     * Auctions open for bids, ending soonest first. Reading never changes anything:
+     * finished auctions are settled by {@link #settleExpiredAuctions()}.
      */
     public List<Auction> getActiveAuctions() {
-        try {
-            List<Auction> activeAuctions = auctionRepository.findByStatus("ACTIVE");
-            LocalDateTime now = LocalDateTime.now();
-            
-            // Filter and update expired auctions
-            List<Auction> trulyActive = new ArrayList<>();
-            boolean updated = false;
-            
-            for (Auction auction : activeAuctions) {
-                if (now.isAfter(auction.getEndTime())) {
-                    // Auto-end expired auction
-                    logger.info("Auto-ending expired auction: {}", auction.getId());
-                    auction.setStatus("ENDED");
-                    auction.setUpdatedAt(now);
-                    declareWinner(auction);
-                    updated = true;
-                } else {
-                    trulyActive.add(auction);
-                }
-            }
-            
-            // Save updated auctions
-            if (updated) {
-                auctionRepository.saveAll(activeAuctions);
-            }
-            
-            return trulyActive;
-        } catch (Exception e) {
-            logger.error("Failed to get active auctions", e);
-            return List.of();
-        }
+        return auctionRepository.findActiveAuctions(LocalDateTime.now());
     }
     
-    /**
-     * Admin function to end an auction early
-     */
-    @Transactional
-    public Auction endAuctionEarly(String auctionId) {
-        try {
-            logger.info("Ending auction early: {}", auctionId);
-            
-            Auction auction = auctionRepository.findById(UUID.fromString(auctionId)).orElse(null);
-            if (auction == null) {
-                logger.error("Auction not found: {}", auctionId);
-                throw new RuntimeException("Auction not found: " + auctionId);
-            }
-            
-            if (!"ACTIVE".equals(auction.getStatus())) {
-                // Allow ending even if already ended (for confirmation)
-                logger.info("Auction status is {}: {}", auction.getStatus(), auctionId);
-            }
-            
-            // Update auction status to ENDED
-            auction.setStatus("ENDED");
-            auction.setEndTime(LocalDateTime.now());
-            auction.setUpdatedAt(LocalDateTime.now());
-            
-            // Declare winner
-            declareWinner(auction);
-            
-            Auction savedAuction = auctionRepository.save(auction);
-            
-            // Update cache
-            try {
-                cacheAuction(savedAuction);
-            } catch (Exception e) {
-                logger.warn("Failed to cache auction after ending, continuing: {}", e.getMessage());
-            }
-            
-            // Replicate the update to other servers
-            replicateAuctionUpdate(savedAuction);
-            
-            logger.info("Successfully ended auction: {} - Winner: {}", auctionId, savedAuction.getWinnerName());
-            return savedAuction;
-            
-        } catch (Exception e) {
-            logger.error("Failed to end auction early: {}", auctionId, e);
-            throw new RuntimeException("Failed to end auction: " + e.getMessage(), e);
-        }
-    }
-    
-    /**
-     * Get auctions by seller
-     */
     public List<Auction> getAuctionsBySeller(String sellerId) {
-        try {
-            return auctionRepository.findBySellerId(UUID.fromString(sellerId));
-        } catch (Exception e) {
-            logger.error("Failed to get auctions by seller: {}", sellerId, e);
-            return List.of();
-        }
+        return auctionRepository.findBySellerId(parseId(sellerId, "Seller not found"));
     }
     
-    /**
-     * Get bids for an auction
-     */
     public List<Bid> getBidsForAuction(String auctionId) {
-        try {
-            return bidRepository.findByAuctionIdOrderByTimestampDesc(UUID.fromString(auctionId));
-        } catch (Exception e) {
-            logger.error("Failed to get bids for auction: {}", auctionId, e);
-            return List.of();
-        }
+        return bidRepository.findByAuctionIdOrderByTimestampDesc(parseId(auctionId, "Auction not found"));
     }
     
-    /**
-     * Get bids for auction with bidder names
-     */
-    public List<com.auction.system.dto.BidWithBidderName> getBidsWithBidderNames(String auctionId) {
-        try {
-            List<Bid> bids = bidRepository.findByAuctionIdOrderByTimestampDesc(UUID.fromString(auctionId));
-            List<com.auction.system.dto.BidWithBidderName> result = new ArrayList<>();
-            
-            for (Bid bid : bids) {
-                String bidderName = "Unknown";
-                try {
-                    if (bid.getBidderId() != null) {
-                        User bidder = userRepository.findById(bid.getBidderId()).orElse(null);
-                        if (bidder != null) {
-                            bidderName = bidder.getUsername();
-                            logger.debug("Found bidder name: {} for bidderId: {}", bidderName, bid.getBidderId());
-                        } else {
-                            logger.warn("Bidder not found for bidderId: {} in bid: {}", bid.getBidderId(), bid.getId());
-                        }
-                    } else {
-                        logger.warn("Bid has null bidderId: {}", bid.getId());
-                    }
-                } catch (Exception e) {
-                    logger.error("Failed to fetch bidder name for bid {} with bidderId: {}", 
-                               bid.getId(), bid.getBidderId(), e);
-                }
-                
-                com.auction.system.dto.BidWithBidderName bidWithName = new com.auction.system.dto.BidWithBidderName(
-                    bid.getId(),
-                    bid.getAuctionId(),
-                    bid.getBidderId(),
-                    bidderName,
-                    bid.getAmount(),
-                    bid.getTimestamp(),
-                    bid.getLogicalTimestamp(),
-                    bid.getServerId()
-                );
-                result.add(bidWithName);
-            }
-            
-            logger.info("Retrieved {} bids with bidder names for auction: {}", result.size(), auctionId);
-            return result;
-        } catch (Exception e) {
-            logger.error("Failed to get bids with bidder names for auction: {}", auctionId, e);
-            return List.of();
-        }
+    public List<BidWithBidderName> getBidsWithBidderNames(String auctionId) {
+        return withBidderNames(getBidsForAuction(auctionId));
     }
     
-    /**
-     * Get total bids count
-     */
+    public List<BidWithBidderName> getRecentBids() {
+        return withBidderNames(bidRepository.findTop30ByOrderByTimestampDesc());
+    }
+    
+    private List<BidWithBidderName> withBidderNames(List<Bid> bids) {
+        Set<UUID> bidderIds = bids.stream().map(Bid::getBidderId).collect(Collectors.toSet());
+        Map<UUID, String> names = userRepository.findAllById(bidderIds).stream()
+                .collect(Collectors.toMap(User::getId, User::getUsername));
+        return bids.stream().map(bid -> toResponse(bid, names.getOrDefault(bid.getBidderId(), "Unknown"))).toList();
+    }
+    
+    private BidWithBidderName toResponse(Bid bid, String bidderName) {
+        return new BidWithBidderName(bid.getId(), bid.getAuctionId(), bid.getBidderId(), bidderName,
+                bid.getAmount(), bid.getTimestamp(), bid.getLogicalTimestamp(), bid.getServerId());
+    }
+    
     public int getTotalBidsCount() {
+        return (int) bidRepository.count();
+    }
+    
+    // ========== ENDING ==========
+    
+    /**
+     * End an auction now, whatever its deadline. Ending one that already ended changes nothing.
+     */
+    public Auction endAuctionEarly(String auctionId) {
+        return settle(parseId(auctionId, "Auction not found"), true);
+    }
+    
+    /**
+     * Settle auctions whose time is up. Every node runs this; the row lock makes sure
+     * only one of them settles each auction.
+     */
+    @Scheduled(fixedDelay = 2000)
+    public void settleExpiredAuctions() {
+        List<UUID> expired;
         try {
-            return (int) bidRepository.count();
+            expired = auctionRepository.findExpiredAuctionIds(LocalDateTime.now());
         } catch (Exception e) {
-            logger.error("Failed to get total bids count", e);
-            return 0;
+            logger.error("Could not look for expired auctions", e);
+            return;
+        }
+        for (UUID auctionId : expired) {
+            try {
+                settle(auctionId, false);
+            } catch (Exception e) {
+                logger.error("Could not settle auction {}, will retry", auctionId, e);
+            }
+        }
+    }
+    
+    private record Settlement(Auction auction, boolean changed, boolean paid) {
+    }
+    
+    private Auction settle(UUID auctionId, boolean early) {
+        Settlement result = transactions.execute(status -> {
+            Auction auction = lock(auctionId);
+            LocalDateTime now = LocalDateTime.now();
+            if (!"ACTIVE".equals(auction.getStatus()) || (!early && now.isBefore(auction.getEndTime()))) {
+                return new Settlement(auction, false, false);
+            }
+            auction.setStatus("ENDED");
+            auction.setUpdatedAt(now);
+            if (now.isBefore(auction.getEndTime())) {
+                auction.setEndTime(now);
+            }
+            
+            boolean paid = false;
+            Bid winningBid = bidRepository.findFirstByAuctionIdOrderByAmountDesc(auctionId).orElse(null);
+            if (winningBid != null) {
+                UUID winnerId = winningBid.getBidderId();
+                auction.setWinnerId(winnerId);
+                auction.setWinnerName(userRepository.findById(winnerId).map(User::getUsername).orElse("Unknown user"));
+                User admin = userRepository.findByUsername(User.ADMIN_USERNAME).orElse(null);
+                if (admin == null) {
+                    logger.error("Auction {} has a winner but there is no admin account, so no payment was taken", auctionId);
+                } else {
+                    paid = walletService.settleAuction(
+                            winnerId, auction.getSellerId(), winningBid.getAmount(), auctionId, admin.getId());
+                }
+            }
+            return new Settlement(auctionRepository.save(auction), true, paid);
+        });
+        
+        Auction auction = result.auction();
+        if (result.changed()) {
+            logger.info("Auction {} ended, winner: {}", auctionId, auction.getWinnerName());
+            announceUpdate(auction);
+            tellParticipants(auction, result.paid());
+        }
+        return auction;
+    }
+    
+    private void tellParticipants(Auction auction, boolean paid) {
+        String title = "\"" + auction.getTitle() + "\"";
+        if (auction.getWinnerId() == null) {
+            message(auction.getSellerId(), null, auction.getId(), "AUCTION_UNSOLD",
+                    "Your auction ended without bids", title + " closed with no bids.", "REVIEWED");
+            return;
+        }
+        String price = "₹" + auction.getCurrentPrice();
+        message(auction.getWinnerId(), null, auction.getId(), "AUCTION_WON", "You won " + title,
+                paid ? "You won " + title + " for " + price + ". The amount was paid from your wallet."
+                     : "You won " + title + " for " + price + ", but the payment could not be taken from your wallet. "
+                        + "Add funds and contact the admin to complete it.",
+                paid ? "ACCEPTED" : "PENDING");
+        message(auction.getSellerId(), null, auction.getId(), "AUCTION_SOLD", "Your auction sold",
+                title + " sold to " + auction.getWinnerName() + " for " + price
+                        + (paid ? ". The payout, less the 2.5% fee, is in your wallet." : ". Payment from the buyer is still outstanding."),
+                paid ? "ACCEPTED" : "PENDING");
+        broadcaster.toUser(auction.getWinnerId(), Map.of(
+                "type", "AUCTION_WON",
+                "auctionId", auction.getId().toString(),
+                "auctionTitle", auction.getTitle(),
+                "finalBidAmount", auction.getCurrentPrice(),
+                "message", "You won " + auction.getTitle() + " for " + price));
+    }
+    
+    // ========== SHARED HELPERS ==========
+    
+    private Auction lock(UUID auctionId) {
+        return auctionRepository.findByIdForUpdate(auctionId)
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Auction not found"));
+    }
+    
+    private void announceUpdate(Auction auction) {
+        cacheAuction(auction);
+        replicateAuctionUpdate(auction);
+        broadcaster.auctionEvent("AUCTION_UPDATE", auction.getId(), lamportClockService.incrementAndGet(),
+                Map.of("auction", auction));
+    }
+    
+    /** Leave a message in the user's inbox and let any open tab know. Never fails the caller. */
+    private void message(UUID userId, UUID adminId, UUID auctionId, String type, String subject, String content, String status) {
+        try {
+            userMessageService.createMessage(userId, adminId, null, auctionId, type, subject, content, status);
+            broadcaster.toUser(userId, Map.of("type", "MESSAGE", "auctionId", auctionId.toString(), "message", subject));
+        } catch (Exception e) {
+            logger.warn("Could not leave message for user {}: {}", userId, e.getMessage());
+        }
+    }
+    
+    private String blockedReason(User user) {
+        return "BANNED".equals(user.getStatus()) ? "Your account is banned" : "Your account is suspended";
+    }
+    
+    private UUID parseId(String id, String messageIfInvalid) {
+        try {
+            return UUID.fromString(id);
+        } catch (IllegalArgumentException | NullPointerException e) {
+            throw new ApiException(HttpStatus.NOT_FOUND, messageIfInvalid);
         }
     }
     
     /**
-     * End an auction
+     * Queue bidders for one auction across nodes. This only smooths out contention: the
+     * database row lock is what guarantees correctness, so bidding still works without Redis.
+     *
+     * @return the token needed to release the lock, or null if it was not taken
      */
-    @Transactional
-    public Auction endAuction(String auctionId) {
+    private String acquireLock(String lockKey) {
+        String token = UUID.randomUUID().toString();
+        long giveUpAt = System.currentTimeMillis() + LOCK_WAIT_MS;
         try {
-            Auction auction = getAuction(auctionId);
-            if (auction == null) {
-                throw new RuntimeException("Auction not found: " + auctionId);
+            while (System.currentTimeMillis() < giveUpAt) {
+                if (Boolean.TRUE.equals(stringRedisTemplate.opsForValue().setIfAbsent(lockKey, token, LOCK_TTL))) {
+                    return token;
+                }
+                Thread.sleep(25);
             }
-            
-            auction.setStatus("ENDED");
-            auction.setUpdatedAt(LocalDateTime.now());
-            
-            Auction savedAuction = auctionRepository.save(auction);
-            cacheAuction(savedAuction);
-            
-            // Replicate auction end
-            replicateAuctionUpdate(savedAuction);
-            
-            logger.info("Ended auction: {}", auctionId);
-            return savedAuction;
-            
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         } catch (Exception e) {
-            logger.error("Failed to end auction: {}", auctionId, e);
-            throw new RuntimeException("Failed to end auction", e);
+            logger.warn("Redis lock unavailable, relying on the database lock: {}", e.getMessage());
+        }
+        return null;
+    }
+    
+    private void releaseLock(String lockKey, String token) {
+        if (token == null) {
+            return;
+        }
+        try {
+            stringRedisTemplate.execute(RELEASE_LOCK, List.of(lockKey), token);
+        } catch (Exception e) {
+            logger.warn("Could not release {}, it expires by itself: {}", lockKey, e.getMessage());
         }
     }
     
@@ -725,163 +684,12 @@ public class AuctionService {
         }
     }
     
-    private boolean acquireLock(String lockKey) {
-        try {
-            Boolean result = redisTemplate.opsForValue().setIfAbsent(lockKey, "locked", LOCK_TIMEOUT, TimeUnit.SECONDS);
-            return Boolean.TRUE.equals(result);
-        } catch (Exception e) {
-            logger.error("Failed to acquire lock: {}", lockKey, e);
-            return false;
-        }
-    }
-    
-    private void releaseLock(String lockKey) {
-        try {
-            redisTemplate.delete(lockKey);
-        } catch (Exception e) {
-            logger.error("Failed to release lock: {}", lockKey, e);
-        }
-    }
-    
-    /**
-     * Declare winner for an auction
-     */
-    private void declareWinner(Auction auction) {
-        try {
-            // Find the highest bid for this auction
-            List<Bid> bids = bidRepository.findByAuctionIdOrderByAmountDesc(auction.getId());
-            
-            if (bids != null && !bids.isEmpty()) {
-                Bid winningBid = bids.get(0);
-                auction.setWinnerId(winningBid.getBidderId());
-                
-                // Get winner name from User table
-                try {
-                    UUID winnerId = winningBid.getBidderId();
-                    User winner = userRepository.findById(winnerId).orElse(null);
-                    if (winner != null) {
-                        auction.setWinnerName(winner.getUsername());
-                        logger.info("Auction {} won by user {} ({})", auction.getId(), winner.getUsername(), winnerId);
-                        
-                        // Process auction payment (2.5% to admin, rest to seller)
-                        try {
-                            User adminUser = userRepository.findByUsername("admin").orElse(null);
-                            if (adminUser == null) {
-                                List<User> allUsers = userRepository.findAll();
-                                adminUser = allUsers.stream()
-                                    .filter(u -> "admin".equalsIgnoreCase(u.getUsername()))
-                                    .findFirst()
-                                    .orElse(null);
-                            }
-                            
-                            if (adminUser != null) {
-                                walletService.processAuctionPayment(
-                                    winnerId,
-                                    auction.getSellerId(),
-                                    winningBid.getAmount(),
-                                    auction.getId(),
-                                    adminUser.getId()
-                                );
-                                logger.info("Processed payment for auction {}", auction.getId());
-                            } else {
-                                logger.warn("Admin user not found for payment processing");
-                            }
-                        } catch (Exception e) {
-                            logger.error("Failed to process auction payment for auction {}", auction.getId(), e);
-                            // Don't fail the entire winner declaration if payment fails
-                        }
-                    } else {
-                        auction.setWinnerName("Unknown User");
-                        logger.warn("Winner user not found for auction {}", auction.getId());
-                    }
-                } catch (Exception e) {
-                    auction.setWinnerName("Unknown User");
-                    logger.error("Failed to fetch winner name", e);
-                }
-            } else {
-                logger.info("No bids for auction {}, no winner declared", auction.getId());
-                auction.setWinnerId(null);
-                auction.setWinnerName(null);
-            }
-        } catch (Exception e) {
-            logger.error("Failed to declare winner for auction {}", auction.getId(), e);
-        }
-    }
-    
-    /**
-     * Scheduled task to auto-end expired auctions and declare winners
-     */
-    @org.springframework.scheduling.annotation.Scheduled(fixedRate = 60000) // Run every minute
-    public void autoEndExpiredAuctions() {
-        try {
-            List<Auction> activeAuctions = auctionRepository.findByStatus("ACTIVE");
-            LocalDateTime now = LocalDateTime.now();
-            
-            for (Auction auction : activeAuctions) {
-                if (now.isAfter(auction.getEndTime())) {
-                    logger.info("Auto-ending expired auction: {}", auction.getId());
-                    auction.setStatus("ENDED");
-                    auction.setUpdatedAt(now);
-                    
-                    // Declare winner
-                    declareWinner(auction);
-                    
-                    Auction savedAuction = auctionRepository.save(auction);
-                    
-                    // Update cache
-                    try {
-                        cacheAuction(savedAuction);
-                    } catch (Exception e) {
-                        logger.warn("Failed to cache ended auction", e);
-                    }
-                    
-                    // Replicate update
-                    replicateAuctionUpdate(savedAuction);
-                    
-                    // Send winner notification if there's a winner
-                    if (savedAuction.getWinnerId() != null) {
-                        sendWinnerNotification(savedAuction);
-                    }
-                }
-            }
-        } catch (Exception e) {
-            logger.error("Failed to auto-end expired auctions", e);
-        }
-    }
-    
-    /**
-     * Send winner notification (called from multiple places)
-     */
-    private void sendWinnerNotification(Auction auction) {
-        try {
-            if (auction.getWinnerId() == null) {
-                return;
-            }
-            
-            Map<String, Object> notification = new HashMap<>();
-            notification.put("type", "AUCTION_WON");
-            notification.put("auctionId", auction.getId().toString());
-            notification.put("auctionTitle", auction.getTitle());
-            notification.put("finalBidAmount", auction.getCurrentPrice());
-            notification.put("endTime", auction.getEndTime());
-            notification.put("message", "Congratulations! You won the auction: " + auction.getTitle());
-            notification.put("timestamp", System.currentTimeMillis());
-            
-            webSocketHandler.sendToUser(auction.getWinnerId().toString(), notification);
-            
-            logger.info("Winner notification sent to user {} for auction {}", 
-                       auction.getWinnerId(), auction.getId());
-        } catch (Exception e) {
-            logger.error("Failed to send winner notification", e);
-        }
-    }
-    
     private void cacheAuction(Auction auction) {
         try {
             String cacheKey = AUCTION_CACHE_PREFIX + auction.getId();
             redisTemplate.opsForValue().set(cacheKey, auction, 300, TimeUnit.SECONDS); // 5 minutes cache
         } catch (Exception e) {
-            logger.error("Failed to cache auction: {}", auction.getId(), e);
+            logger.warn("Failed to cache auction {}: {}", auction.getId(), e.getMessage());
         }
     }
     
@@ -917,7 +725,7 @@ public class AuctionService {
                 "CREATE",
                 "bids",
                 bid.getId().toString(),
-                Map.of("id", bid.getId(), "auctionId", bid.getAuctionId(), "amount", bid.getAmount()),
+                Map.of("id", bid.getId(), "auctionId", bid.getAuctionId(), "bidderId", bid.getBidderId(), "amount", bid.getAmount()),
                 coordinatorService.getLogicalClock()
             );
             
@@ -1033,55 +841,26 @@ public class AuctionService {
     }
     
     /**
-     * Update an existing auction
+     * Delete a flagged auction and its bids for good (admin only)
      */
-    @Transactional
-    public Auction updateAuction(Auction auction) {
-        try {
-            auction.setUpdatedAt(LocalDateTime.now());
-            Auction updated = auctionRepository.save(auction);
-            cacheAuction(updated);
-            logger.info("Updated auction: {}", auction.getId());
-            return updated;
-        } catch (Exception e) {
-            logger.error("Failed to update auction: {}", auction.getId(), e);
-            throw new RuntimeException("Failed to update auction: " + e.getMessage(), e);
-        }
-    }
-    
-    /**
-     * Force delete a flagged auction (admin only)
-     */
-    @Transactional
     public void forceDeleteAuction(String auctionId) {
-        try {
-            UUID auctionUUID = UUID.fromString(auctionId);
-            Auction auction = auctionRepository.findById(auctionUUID)
-                .orElseThrow(() -> new RuntimeException("Auction not found: " + auctionId));
-            
-            if (!auction.getIsFlagged()) {
-                throw new RuntimeException("Only flagged auctions can be force deleted");
+        UUID id = parseId(auctionId, "Auction not found");
+        transactions.executeWithoutResult(status -> {
+            Auction auction = lock(id);
+            if (!Boolean.TRUE.equals(auction.getIsFlagged())) {
+                throw new ApiException(HttpStatus.CONFLICT, "Only flagged auctions can be deleted");
             }
-            
-            // Delete all bids for this auction
-            List<Bid> bids = bidRepository.findByAuctionIdOrderByTimestampDesc(auctionUUID);
-            bidRepository.deleteAll(bids);
-            
-            // Delete the auction
+            bidRepository.deleteAll(bidRepository.findByAuctionIdOrderByTimestampDesc(id));
+            bidRepository.flush();
             auctionRepository.delete(auction);
-            
-            // Remove from cache
-            try {
-                redisTemplate.delete(AUCTION_CACHE_PREFIX + auctionId);
-            } catch (Exception e) {
-                logger.warn("Failed to remove auction from cache", e);
-            }
-            
-            logger.info("Force deleted flagged auction: {}", auctionId);
+        });
+        try {
+            redisTemplate.delete(AUCTION_CACHE_PREFIX + id);
         } catch (Exception e) {
-            logger.error("Failed to force delete auction: {}", auctionId, e);
-            throw new RuntimeException("Failed to force delete auction: " + e.getMessage(), e);
+            logger.warn("Failed to remove auction from cache: {}", e.getMessage());
         }
+        broadcaster.auctionEvent("AUCTION_DELETED", id, lamportClockService.incrementAndGet(), Map.of());
+        logger.info("Deleted flagged auction: {}", id);
     }
     
     // Getters for accessing coordinator service properties

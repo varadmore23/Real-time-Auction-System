@@ -1,5 +1,6 @@
 package com.auction.system.dto;
 
+import com.auction.system.config.JacksonConfig;
 import com.auction.system.model.User;
 
 public class UserResponse {
@@ -7,7 +8,9 @@ public class UserResponse {
     private String id;
     private String username;
     private String email;
-    // private String role;
+    private String role;
+    private String status;
+    private String suspendedUntil;
     private String profileImageUrl;
     private String createdAt;
     private String updatedAt;
@@ -28,10 +31,12 @@ public class UserResponse {
         this.id = user.getId().toString();
         this.username = user.getUsername();
         this.email = user.getEmail();
-        // this.role = user.getRole().toString();
+        this.role = user.isAdmin() ? "ADMIN" : "USER";
+        this.status = user.getStatus();
+        this.suspendedUntil = JacksonConfig.toUtcString(user.getSuspendedUntil());
         this.profileImageUrl = user.getProfileImageUrl();
-        this.createdAt = user.getCreatedAt().toString();
-        this.updatedAt = user.getUpdatedAt().toString();
+        this.createdAt = JacksonConfig.toUtcString(user.getCreatedAt());
+        this.updatedAt = JacksonConfig.toUtcString(user.getUpdatedAt());
         
         // Verification fields
         this.isVerifiedSeller = user.getIsVerifiedSeller();
@@ -40,8 +45,20 @@ public class UserResponse {
         this.idBackUrl = user.getIdBackUrl();
         this.selfieWithIdUrl = user.getSelfieWithIdUrl();
         this.verificationNotes = user.getVerificationNotes();
-        this.verifiedAt = user.getVerifiedAt() != null ? user.getVerifiedAt().toString() : null;
+        this.verifiedAt = JacksonConfig.toUtcString(user.getVerifiedAt());
         this.verifiedByAdminId = user.getVerifiedByAdminId() != null ? user.getVerifiedByAdminId().toString() : null;
+    }
+    
+    /** What other people may see: no e-mail address and no identity documents. */
+    public static UserResponse publicView(User user) {
+        UserResponse response = new UserResponse();
+        response.id = user.getId().toString();
+        response.username = user.getUsername();
+        response.role = user.isAdmin() ? "ADMIN" : "USER";
+        response.profileImageUrl = user.getProfileImageUrl();
+        response.createdAt = JacksonConfig.toUtcString(user.getCreatedAt());
+        response.isVerifiedSeller = user.getIsVerifiedSeller();
+        return response;
     }
     
     public String getId() {
@@ -68,13 +85,17 @@ public class UserResponse {
         this.email = email;
     }
     
-    // public String getRole() {
-    //     return role;
-    // }
+    public String getRole() {
+        return role;
+    }
     
-    // public void setRole(String role) {
-    //     this.role = role;
-    // }
+    public String getStatus() {
+        return status;
+    }
+    
+    public String getSuspendedUntil() {
+        return suspendedUntil;
+    }
     
     public String getProfileImageUrl() {
         return profileImageUrl;
