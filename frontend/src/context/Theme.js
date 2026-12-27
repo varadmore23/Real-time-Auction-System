@@ -63,7 +63,7 @@ export function ThemeProvider({ children }) {
           },
         }}
       >
-        <AntApp notification={{ placement: 'topRight', top: 80 }} message={{ top: 80 }}>{children}</AntApp>
+        <AntApp notification={{ placement: 'bottomLeft', bottom: 24 }} message={{ top: 80 }}>{children}</AntApp>
       </ConfigProvider>
     </ThemeContext.Provider>
   );

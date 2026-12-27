@@ -540,14 +540,14 @@ export async function handle(method, path, body) {
         }
         const params = Object.fromEntries(names.map((name, i) => [name, match[i + 1]]));
         const data = await handler({ ...params, me, body });
-        if (method !== 'GET') dirty = true;
+        if (method !== 'GET') save(); // now, in case the page is about to reload
         return { status: 200, data: JSON.parse(JSON.stringify(data)) };
       }
     }
     return { status: 404, data: { message: 'Not found' } };
   } catch (error) {
     if (!(error instanceof Refused)) throw error;
-    dirty = true;
+    save();
     return { status: error.status, data: { error: error.error, message: error.message } };
   }
 }

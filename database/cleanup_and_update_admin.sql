@@ -1,4 +1,6 @@
 -- Cleanup all dummy data and update admin user
+-- Usage: psql -v admin_email=you@example.com -f cleanup_and_update_admin.sql
+-- Use the same address as ADMIN_EMAIL.
 -- This script removes all seeded data except the updated admin user
 
 -- Start transaction
@@ -14,10 +16,10 @@ DELETE FROM auctions;
 DELETE FROM users WHERE username != 'admin';
 
 -- Update admin user with new credentials
--- Password hash for 'Admin@6767' (will be updated via Firebase)
+-- Firebase keeps the password; the account is linked on the next sign-in
 UPDATE users 
 SET 
-    email = 'varadmore7337@gmail.com',
+    email = :'admin_email',
     firebase_uid = NULL,  -- Will be set when admin first logs in with Firebase
     password_hash = NULL,  -- Password managed by Firebase
     updated_at = NOW()

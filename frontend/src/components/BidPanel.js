@@ -29,7 +29,7 @@ const Note = ({ children, problem }) => (
 );
 
 export default function BidPanel({ auction, bids }) {
-  const { user, isAdmin } = useAuth();
+  const { user, ready, isAdmin } = useAuth();
   const { balance, held, loaded, refresh } = useAccount();
   const location = useLocation();
   const [raise, setRaise] = useState(100); // kept as a raise, so a new price never resets the choice
@@ -58,7 +58,7 @@ export default function BidPanel({ auction, bids }) {
   if (!user) {
     return (
       <div className="bid">
-        <Link className="cta" to="/login" state={{ from: location.pathname }}>Sign in to bid</Link>
+        <Link className="cta" to="/login" state={{ from: location.pathname }} style={ready ? undefined : { visibility: 'hidden' }}>Sign in to bid</Link>
       </div>
     );
   }

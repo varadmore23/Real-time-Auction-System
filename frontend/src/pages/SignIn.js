@@ -14,9 +14,10 @@ export const describe = async (error) => (await firebase()).describeError(error)
 function Personas() {
   const { become } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
   const enter = async (persona) => {
     await become(persona.id);
-    navigate(persona.role === 'ADMIN' ? '/admin' : '/auctions');
+    navigate(persona.role === 'ADMIN' ? '/admin' : location.state?.from || '/auctions');
   };
   return (
     <Door heading="Pick up a paddle" text="This demo needs no account. Choose who to be; you can switch at any time.">

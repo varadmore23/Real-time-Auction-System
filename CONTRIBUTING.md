@@ -39,7 +39,7 @@ Before you begin, ensure you have the following installed:
 - **Docker Compose** 2.0+
 - **Java JDK** 17+
 - **Maven** 3.8+
-- **Node.js** 16+
+- **Node.js** 20+
 - **Git**
 
 ### Setting Up Development Environment
@@ -70,7 +70,7 @@ Before you begin, ensure you have the following installed:
 
 6. **Start the development environment**:
    ```bash
-   docker-compose up -d
+   docker compose up -d
    ```
 
 ---
@@ -86,17 +86,17 @@ Before you begin, ensure you have the following installed:
 
 2. **Install dependencies**:
    ```bash
-   ./mvnw clean install
+   mvn clean install
    ```
 
 3. **Run tests**:
    ```bash
-   ./mvnw test
+   mvn test
    ```
 
 4. **Run locally** (outside Docker):
    ```bash
-   ./mvnw spring-boot:run -Dspring-boot.run.arguments="--server.port=8081 --rmi.port=1101"
+   DB_PORT=5433 FILE_UPLOAD_DIR=./uploads mvn spring-boot:run
    ```
 
 ### Frontend Development (React)
@@ -117,9 +117,9 @@ Before you begin, ensure you have the following installed:
    ```
    The app will open at http://localhost:3000
 
-4. **Run tests**:
+4. **Try the interface without a backend**:
    ```bash
-   npm test
+   REACT_APP_DEMO_MODE=true npm start
    ```
 
 5. **Build for production**:
@@ -133,13 +133,13 @@ After making changes, rebuild and test in Docker:
 
 ```bash
 # Rebuild specific service
-docker-compose build auction-server-1
+docker compose build auction-server-1
 
 # Restart service
-docker-compose restart auction-server-1
+docker compose restart auction-server-1
 
 # View logs
-docker-compose logs -f auction-server-1
+docker compose logs -f auction-server-1
 ```
 
 ---
@@ -395,16 +395,16 @@ on user feedback.
 2. **Run all tests**:
    ```bash
    # Backend
-   cd backend && ./mvnw test
+   cd backend && mvn test
    
    # Frontend
-   cd frontend && npm test
+   cd frontend && CI=true npm run build
    ```
 
 3. **Ensure code follows style guidelines**:
    ```bash
    # Backend (if checkstyle is configured)
-   ./mvnw checkstyle:check
+   mvn checkstyle:check
    
    # Frontend
    npm run lint
@@ -478,14 +478,14 @@ on user feedback.
 
 1. **Test with multiple servers**:
    ```bash
-   docker-compose up -d
+   docker compose up -d
    # Kill a server to test failover
-   docker stop auction-system-auction-server-3-1
+   docker compose stop auction-server-3
    ```
 
 2. **Monitor logs across all servers**:
    ```bash
-   docker-compose logs -f auction-server-1 auction-server-2 auction-server-3
+   docker compose logs -f auction-server-1 auction-server-2 auction-server-3
    ```
 
 3. **Test concurrent operations**:
@@ -508,7 +508,7 @@ on user feedback.
 
 3. **Database debugging**:
    ```bash
-   docker exec -it auction-system-postgres-1 psql -U auctionuser -d auctiondb
+   docker compose exec postgres psql -U auctionuser -d auctiondb
    ```
 
 ### Common Gotchas
@@ -524,8 +524,6 @@ on user feedback.
 
 Feel free to:
 - **Open an issue** with the `question` label
-- **Join our Discord** server (if applicable)
-- **Email maintainers** at your.email@example.com
 
 ---
 

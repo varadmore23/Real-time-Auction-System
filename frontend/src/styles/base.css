@@ -78,7 +78,7 @@ h3 { font-size: 1.0625rem; letter-spacing: -0.01em; line-height: 1.25; }
 .gain { color: var(--gain); }
 .loss { color: var(--ink); }
 
-:focus-visible {
+:focus-visible, :root a:focus-visible { /* the second one outranks a reset in antd */
   outline: 3px solid var(--marigold);
   outline-offset: 2px;
   border-radius: 4px;
@@ -211,10 +211,12 @@ h3 { font-size: 1.0625rem; letter-spacing: -0.01em; line-height: 1.25; }
   .tabbar a .anticon { font-size: 20px; color: var(--chalk-muted); }
   .tabbar a.active .anticon { color: var(--chalk); }
   .tabbar .ant-badge { line-height: 1; font-size: 20px; }
+  .ant-notification-bottomLeft { bottom: 76px !important; } /* above the tab bar */
   .tabbar a.active { color: var(--chalk); box-shadow: inset 0 3px 0 var(--marigold); }
 }
 
 @media (max-width: 480px) {
+  .ant-segmented { max-width: 100%; overflow-x: auto; }
   .bar__balance { display: none; } /* the wallet has its own tab */
 }
 

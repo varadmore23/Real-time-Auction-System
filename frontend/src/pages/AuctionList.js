@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Button, Input, Segmented, Select, Skeleton } from 'antd';
 import { PlusOutlined, SearchOutlined } from '@ant-design/icons';
@@ -48,14 +48,21 @@ function useOnTheBlock(auctions) {
     const timer = setTimeout(() => setId(next), LINGER);
     return () => clearTimeout(timer);
   }, [next, id, current, finished]);
-  return id;
+  return id || next;
 }
+
+/** Holds the block's place while the lots load, so the catalogue below doesn't jump. */
+const EmptyBlock = () => (
+  <section className="block baize" aria-hidden>
+    <div className="block__inner"><div className="block__grid"><div className="block__image" /></div><div className="room" /></div>
+  </section>
+);
 
 function Block({ id }) {
   const { auction, bids, reload } = useAuction(id);
   const openLot = useOpenLot();
   const picture = useRef(null);
-  if (!auction) return null;
+  if (!auction) return <EmptyBlock />;
   const path = `/auctions/${id}`;
   const open = (event) => openLot(event, path, picture.current);
   const live = auction.status === 'ACTIVE';
@@ -88,13 +95,14 @@ function Block({ id }) {
 
 export default function AuctionList() {
   const { auctions, loading, error, reload } = useAuctions();
-  const { user, isAdmin } = useAuth();
+  const { user, ready, isAdmin } = useAuth();
   const navigate = useNavigate();
   const [show, setShow] = useState('open');
   const [search, setSearch] = useState('');
   const [sort, setSort] = useState('ending');
   const [limit, setLimit] = useState(PAGE);
-  const [selling, setSelling] = useState(false);
+  const [query, setQuery] = useSearchParams(); // ?sell opens the form, so it survives signing in and Back closes it
+  const selling = query.has('sell');
   const block = useOnTheBlock(auctions);
 
   useEffect(() => { AuctionDetail.preload().catch(() => {}); }, []); // so the first click is instant
@@ -111,12 +119,18 @@ export default function AuctionList() {
       .sort(compare);
   }, [auctions, show, search, sort]);
 
-  const sell = () => (user ? setSelling(true) : navigate('/login', { state: { from: '/auctions' } }));
+  const shown = lots.slice(0, limit);
+  const order = shown.map((auction) => auction.id).join(); // cards glide only when this changes
+
+  const sell = () => setQuery({ sell: '' });
+  useEffect(() => {
+    if (selling && ready && !user) navigate('/login', { replace: true, state: { from: '/auctions?sell' } });
+  }, [selling, ready, user, navigate]);
 
   if (error && !auctions.length) return <Problem error={error} onRetry={reload} />;
   return (
     <>
-      {block && <Block id={block} />}
+      {block ? <Block id={block} /> : loading && <EmptyBlock />}
       <div className="page">
         <div className="tools">
           <h2>The catalogue</h2>
@@ -134,8 +148,8 @@ export default function AuctionList() {
           <>
             <div className="catalogue">
               <AnimatePresence initial={false} mode="popLayout">
-                {lots.slice(0, limit).map((auction) => (
-                  <motion.div key={auction.id} layout="position" exit={{ opacity: 0, scale: 0.94 }} transition={{ type: 'spring', stiffness: 300, damping: 34 }}>
+                {shown.map((auction) => (
+                  <motion.div key={auction.id} layout="position" layoutDependency={order} exit={{ opacity: 0, scale: 0.94 }} transition={{ type: 'spring', stiffness: 300, damping: 34 }}>
                     <LotCard auction={auction} />
                   </motion.div>
                 ))}
@@ -149,7 +163,7 @@ export default function AuctionList() {
           <Empty title="No lots are open right now" action={!isAdmin && <Button type="primary" onClick={sell}>Sell something</Button>}>Put the first one up and it appears here as soon as it is approved.</Empty>
         ) : <Empty title="Nothing has closed yet">Lots move here once the gavel falls.</Empty>}
       </div>
-      {user && <SellDialog open={selling} onClose={() => setSelling(false)} />}
+      {user && !isAdmin && <SellDialog open={selling} onClose={() => setQuery({}, { replace: true })} />}
     </>
   );
 }

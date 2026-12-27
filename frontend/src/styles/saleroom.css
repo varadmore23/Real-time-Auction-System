@@ -131,7 +131,7 @@
 
 .won { position: fixed; inset: 0; z-index: 1200; display: grid; place-items: center; padding: 24px; background: rgb(5 26 19 / 0.88); color: var(--chalk); text-align: center; overflow: hidden; }
 .won__body { position: relative; display: grid; justify-items: center; gap: 14px; max-width: 460px; }
-.won__sold { font-size: clamp(4.5rem, 20vw, 9rem); line-height: 0.9; font-weight: 880; font-stretch: 125%; letter-spacing: -0.045em; color: var(--marigold); }
+.won__sold { font-size: clamp(4.5rem, 20vw, 9rem); line-height: 0.9; font-weight: 880; font-stretch: 125%; letter-spacing: -0.03em; color: var(--marigold); }
 .won__piece { position: absolute; top: -30px; width: 10px; height: 16px; border-radius: 2px; }
 .won__buttons { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-top: 8px; }
 .ghost { min-height: 52px; padding: 0 20px; border-radius: 8px; border: 1px solid var(--chalk-muted); background: none; color: var(--chalk); font-weight: 650; cursor: pointer; }
