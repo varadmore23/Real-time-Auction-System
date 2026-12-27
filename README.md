@@ -4,6 +4,8 @@ A live auction house. Bidders raise numbered paddles, everyone sees every bid th
 cooperating servers keep the result consistent. It began as DOAS, a distributed systems course project, and
 demonstrates Java RMI, multithreading, Lamport clocks, leader election, two-phase commit and load balancing.
 
+**[Try the live demo](https://real-time-auction-amber.vercel.app)**. It uses simulated bidders and play money.
+
 ![The catalogue, with the next lot to close on the block](docs/screenshots/auction-list.png)
 
 | Bidding on a lot | Running the room |
